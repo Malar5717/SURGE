@@ -64,6 +64,41 @@ export async function createIncident(formData) {
   return data;
 }
 
+export async function addEvidence(incidentId, formData) {
+  const response = await fetch(`${BASE}/incidents/${incidentId}/evidence`, {
+    method: "POST",
+    body: formData,
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = new Error(
+      `POST /incidents/${incidentId}/evidence failed with ${response.status}`,
+    );
+    error.status = response.status;
+    error.body = data;
+    throw error;
+  }
+  return data;
+}
+
+export async function createArticle(incidentId, body) {
+  const response = await fetch(`${BASE}/incidents/${incidentId}/events`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = new Error(
+      `POST /incidents/${incidentId}/events failed with ${response.status}`,
+    );
+    error.status = response.status;
+    error.body = data;
+    throw error;
+  }
+  return data;
+}
+
 export function fetchIncident(id) {
   return getJson(`/incidents/${id}`);
 }

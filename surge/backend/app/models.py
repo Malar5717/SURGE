@@ -1,4 +1,5 @@
 from datetime import datetime
+from urllib.parse import urlsplit
 
 from sqlalchemy import (
     BigInteger,
@@ -16,9 +17,10 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from .articles import TITLE_MAX, URL_MAX
 from .db import Base
 
-EVENT_TYPES = ("reported", "note")
+EVENT_TYPES = ("reported", "note", "still_there", "fixed", "article")
 AUTH_EVENT_TYPES = ("signup", "login_ok", "login_fail", "logout")
 
 _TYPE_IN = "type IN (" + ", ".join(repr(t) for t in EVENT_TYPES) + ")"
@@ -137,6 +139,11 @@ class Event(Base):
     )
     type: Mapped[str] = mapped_column(String(16), nullable=False)
     note: Mapped[str | None] = mapped_column(Text)
+    title: Mapped[str | None] = mapped_column(String(TITLE_MAX))
+    url: Mapped[str | None] = mapped_column(String(URL_MAX))
+    lat: Mapped[float | None] = mapped_column(Float)
+    lng: Mapped[float | None] = mapped_column(Float)
+    accuracy_m: Mapped[float | None] = mapped_column(Float)
     photo_file: Mapped[str | None] = mapped_column(String(64))
     thumb_file: Mapped[str | None] = mapped_column(String(64))
     phash: Mapped[str | None] = mapped_column(String(16), index=True)
@@ -152,6 +159,15 @@ class Event(Base):
     @property
     def created_by_handle(self) -> str | None:
         return self.creator.handle if self.creator else None
+
+    @property
+    def url_domain(self) -> str | None:
+        if not self.url:
+            return None
+        host = urlsplit(self.url).hostname
+        if not host:
+            return None
+        return host[4:] if host.startswith("www.") else host
 
     @property
     def photo_url(self) -> str | None:

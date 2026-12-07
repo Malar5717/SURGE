@@ -15,7 +15,9 @@ import {
 } from "../api.js";
 import { GROUP_COLORS } from "../categories.js";
 import AuthPanel from "./AuthPanel.jsx";
+import ArticleForm from "./ArticleForm.jsx";
 import DetailPanel from "./DetailPanel.jsx";
+import EvidenceFlow from "./EvidenceFlow.jsx";
 import FilterChips from "./FilterChips.jsx";
 import ReportFlow from "./ReportFlow.jsx";
 
@@ -82,6 +84,9 @@ export default function MapView({ user, onAuth, onLogout }) {
   const [selectedId, setSelectedId] = useState(null);
   const [activeGroups, setActiveGroups] = useState(new Set());
   const [reportOpen, setReportOpen] = useState(false);
+  const [evidenceFor, setEvidenceFor] = useState(null);
+  const [articleFor, setArticleFor] = useState(null);
+  const [detailTick, setDetailTick] = useState(0);
   const [loginTick, setLoginTick] = useState(0);
   const requestId = useRef(0);
   const mapRef = useRef(null);
@@ -222,7 +227,26 @@ export default function MapView({ user, onAuth, onLogout }) {
 
   const handleLoginRequest = () => {
     setReportOpen(false);
+    setEvidenceFor(null);
+    setArticleFor(null);
     setLoginTick((count) => count + 1);
+  };
+
+  const handleEvidenceAdded = () => {
+    setEvidenceFor(null);
+    setDetailTick((count) => count + 1);
+  };
+
+  const handleArticleAdded = (event) => {
+    setArticleFor(null);
+    setDetailTick((count) => count + 1);
+    setIncidents((current) =>
+      current.map((incident) =>
+        incident.id === event.incident_id
+          ? { ...incident, article_count: incident.article_count + 1 }
+          : incident,
+      ),
+    );
   };
 
   return (
@@ -267,7 +291,7 @@ export default function MapView({ user, onAuth, onLogout }) {
                 color,
                 fillColor: color,
                 fillOpacity: 0.8,
-                weight: 1,
+                weight: incident.article_count > 0 ? 3 : 1,
               }}
               eventHandlers={{
                 click: () => setSelectedId(incident.id),
@@ -294,6 +318,10 @@ export default function MapView({ user, onAuth, onLogout }) {
           active={activeGroups}
           onToggle={toggleGroup}
         />
+        <div className="map-legend">
+          <span className="map-legend-ring" />
+          Thicker ring: incident has an article
+        </div>
         {status === "loading" && <div className="status">Loading…</div>}
         {status === "empty" && <div className="status">No incidents here</div>}
         {status === "error" && (
@@ -310,6 +338,29 @@ export default function MapView({ user, onAuth, onLogout }) {
           onSelectLinked={selectLinked}
           knownIncidents={knownIncidents}
           categories={categoryBySlug.current}
+          user={user}
+          onAddEvidence={setEvidenceFor}
+          onAddArticle={setArticleFor}
+          refreshKey={detailTick}
+        />
+      )}
+
+      {evidenceFor && (
+        <EvidenceFlow
+          incident={evidenceFor}
+          category={categoryBySlug.current.get(evidenceFor.category)}
+          onClose={() => setEvidenceFor(null)}
+          onAdded={handleEvidenceAdded}
+          onLogin={handleLoginRequest}
+        />
+      )}
+
+      {articleFor && (
+        <ArticleForm
+          incident={articleFor}
+          onClose={() => setArticleFor(null)}
+          onAdded={handleArticleAdded}
+          onLogin={handleLoginRequest}
         />
       )}
 

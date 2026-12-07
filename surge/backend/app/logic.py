@@ -1,7 +1,7 @@
 import math
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from .categories import radius_for
@@ -60,7 +60,9 @@ def find_candidates(
         Incident.lat <= max_lat,
         Incident.lng >= min_lng,
         Incident.lng <= max_lng,
-        Incident.events.any(Event.created_at >= cutoff),
+        Incident.events.any(
+            and_(Event.created_at >= cutoff, Event.type != "article")
+        ),
     )
 
     found = []

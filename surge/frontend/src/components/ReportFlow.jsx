@@ -2,11 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { createIncident, fetchCandidates } from "../api.js";
 import { groupLabel } from "../categories.js";
 import CameraCapture from "./CameraCapture.jsx";
+import useGps, {
+  GOOD_ACCURACY_M,
+  MAX_ACCURACY_M,
+} from "../hooks/useGps.js";
 
 const MAX_DESCRIPTION = 280;
-const GOOD_ACCURACY_M = 50;
-const MAX_ACCURACY_M = 100;
-const WEAK_AFTER_MS = 20000;
 const MAX_LINKS = 3;
 
 function distanceText(metres) {
@@ -45,9 +46,6 @@ export default function ReportFlow({
   const [photo, setPhoto] = useState(null);
   const [preview, setPreview] = useState("");
   const [step, setStep] = useState("camera");
-  const [position, setPosition] = useState(null);
-  const [geoError, setGeoError] = useState("");
-  const [allowWeak, setAllowWeak] = useState(false);
   const [category, setCategory] = useState("");
   const [description, setDescription] = useState("");
   const [candidates, setCandidates] = useState([]);
@@ -58,38 +56,7 @@ export default function ReportFlow({
   const [needLogin, setNeedLogin] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    if (step !== "details") return undefined;
-    if (!navigator.geolocation) {
-      setGeoError("This browser cannot read your location.");
-      return undefined;
-    }
-    const watchId = navigator.geolocation.watchPosition(
-      (result) => {
-        setGeoError("");
-        setPosition({
-          lat: result.coords.latitude,
-          lng: result.coords.longitude,
-          accuracy: result.coords.accuracy,
-        });
-      },
-      (error) => {
-        setGeoError(
-          error.code === error.PERMISSION_DENIED
-            ? "Location permission was denied. Allow location access to report a problem."
-            : "Your location is not available. Move somewhere open and try again.",
-        );
-      },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
-    );
-    return () => navigator.geolocation.clearWatch(watchId);
-  }, [step]);
-
-  useEffect(() => {
-    if (step !== "details") return undefined;
-    const timer = setTimeout(() => setAllowWeak(true), WEAK_AFTER_MS);
-    return () => clearTimeout(timer);
-  }, [step]);
+  const { position, geoError, allowWeak, ready } = useGps(step === "details");
 
   useEffect(() => {
     if (!preview) return undefined;
@@ -97,10 +64,6 @@ export default function ReportFlow({
   }, [preview]);
 
   const accuracy = position ? position.accuracy : null;
-  const ready =
-    position !== null &&
-    (accuracy <= GOOD_ACCURACY_M ||
-      (allowWeak && accuracy <= MAX_ACCURACY_M));
 
   useEffect(() => {
     if (step !== "details" || !category || !ready) {

@@ -5,9 +5,10 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 
 from PIL import Image, ImageDraw
+from sqlalchemy import select, text
 
 from app.db import Base, SessionLocal, UPLOAD_DIR, engine
-from app.models import Event, Incident, IncidentLink, User
+from app.models import AuthSession, Event, Incident, IncidentLink, User
 from app.photos import process_photo
 from app.security import hash_password
 
@@ -77,6 +78,90 @@ CLUSTERS = [
     [16, 17],
 ]
 
+# (index in SEED, kind, index in DEMO_USERS, hours after the report, note)
+EVIDENCE = [
+    (0, "still_there", 1, 6, "Still blocked after the rain"),
+    (2, "fixed", 0, 24, "Patched this morning"),
+    (5, "still_there", 2, 48, "Water still pooling"),
+    (7, "still_there", 1, 72, "Branch is still across the path"),
+    (7, "fixed", 2, 120, "Cleared by the corporation"),
+    (8, "still_there", 0, 96, "Dumped waste is back"),
+    (9, "fixed", 1, 144, "Streetlight replaced"),
+    (11, "still_there", 1, 24, "Rubbish pile has grown"),
+    (12, "fixed", 2, 48, "Drain cleaned"),
+    (16, "still_there", 2, 24, "Underpass flooded again"),
+    (17, "fixed", 0, 120, "Pothole filled with gravel"),
+    (18, "still_there", 2, 48, "Debris still on the road"),
+    (25, "fixed", 1, 72, "Water drained"),
+    (26, "still_there", 0, 48, "Litter is back"),
+]
+
+
+# (index in SEED, index in DEMO_USERS, hours after the report, title, text, url)
+ARTICLES = [
+    (
+        0,
+        0,
+        6,
+        "A pothole that keeps coming back",
+        "The same stretch is patched every monsoon and opens up again.",
+        None,
+    ),
+    (
+        3,
+        1,
+        12,
+        "Residents raise alarm over overflowing bins",
+        "Shopkeepers say the market bin has not been cleared for days. The pile "
+        "now spills onto the pavement, blocking the entrance to the vegetable "
+        "stalls. Residents have complained to the ward office twice, and the last "
+        "collection was more than a week ago. On Saturday morning, a group of "
+        "volunteers cleared part of the spot, but by evening the bins were full "
+        "again. They want a daily collection until the market moves to its new site.",
+        "https://example.com/local-news/anna-nagar-bins",
+    ),
+    (
+        4,
+        0,
+        30,
+        "Waterlogging returns after rain",
+        None,
+        "https://example.net/reports/anna-nagar-flooding",
+    ),
+    (
+        9,
+        1,
+        80,
+        "Fallen tree slows Adyar traffic",
+        "Corporation workers cleared one lane by noon.",
+        None,
+    ),
+    (
+        12,
+        0,
+        20,
+        "Dumping beside the canal continues",
+        "Volunteers cleared the spot last month; the pile is back.",
+        "https://example.org/chennai/adyar-canal-dumping",
+    ),
+    (
+        17,
+        2,
+        60,
+        "Road repair work begins in Velachery",
+        None,
+        "https://example.org/chennai/velachery-road-repair",
+    ),
+    (
+        26,
+        2,
+        100,
+        "Litter around Egmore station",
+        None,
+        "https://example.com/local-news/egmore-litter",
+    ),
+]
+
 
 def _placeholder(index: int) -> bytes:
     """Build a visibly different placeholder JPEG for one seeded incident."""
@@ -101,23 +186,81 @@ def _placeholder(index: int) -> bytes:
     return buffer.getvalue()
 
 
+def _snapshot_accounts() -> tuple[list[dict], list[dict]]:
+    """Return users and sessions as plain rows before the tables are rebuilt."""
+    with SessionLocal() as session:
+        users = [
+            dict(row)
+            for row in session.execute(
+                text(
+                    "SELECT id, handle, handle_lower, password_hash, "
+                    "is_banned, created_at FROM users"
+                )
+            ).mappings()
+        ]
+        sessions = [
+            {
+                "user_id": record.user_id,
+                "token_hash": record.token_hash,
+                "created_at": record.created_at,
+                "expires_at": record.expires_at,
+            }
+            for record in session.scalars(select(AuthSession))
+        ]
+    return users, sessions
+
+
+def _restore_accounts(session, users, sessions) -> dict[str, User]:
+    """Reinsert saved accounts and keep their sessions working under new ids."""
+    restored = {}
+    for row in users:
+        user = User(
+            handle=row["handle"],
+            handle_lower=row["handle_lower"],
+            password_hash=row["password_hash"],
+            is_banned=row["is_banned"],
+            created_at=row["created_at"],
+        )
+        session.add(user)
+        session.flush()
+        restored[row["id"]] = user
+    for row in sessions:
+        user = restored.get(row["user_id"])
+        if user is not None:
+            session.add(
+                AuthSession(
+                    user_id=user.id,
+                    token_hash=row["token_hash"],
+                    created_at=row["created_at"],
+                    expires_at=row["expires_at"],
+                )
+            )
+    return {user.handle_lower: user for user in restored.values()}
+
+
 def main():
+    saved_users, saved_sessions = _snapshot_accounts()
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     shutil.rmtree(UPLOAD_DIR, ignore_errors=True)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
     with SessionLocal() as session:
-        users = []
+        restored = _restore_accounts(session, saved_users, saved_sessions)
+        demo_accounts = []
         for handle in DEMO_USERS:
-            user = User(
-                handle=handle,
-                handle_lower=handle,
-                password_hash=hash_password(DEMO_PASSWORD),
-            )
-            session.add(user)
-            users.append(user)
-        session.flush()
+            user = restored.get(handle)
+            if user is None:
+                user = User(
+                    handle=handle,
+                    handle_lower=handle,
+                    password_hash=hash_password(DEMO_PASSWORD),
+                )
+                session.add(user)
+                session.flush()
+            demo_accounts.append(user)
+
+        users = demo_accounts
 
         incidents = []
         now = datetime.now(timezone.utc)
@@ -162,6 +305,41 @@ def main():
                 )
             )
 
+        for index, user_index, after_hours, title, text, url in ARTICLES:
+            incident = incidents[index]
+            session.add(
+                Event(
+                    incident_id=incident.id,
+                    type="article",
+                    title=title,
+                    note=text,
+                    url=url,
+                    created_by=users[user_index].id,
+                    created_at=incident.created_at + timedelta(hours=after_hours),
+                )
+            )
+
+        for n, (index, kind, user_index, after_hours, note) in enumerate(EVIDENCE):
+            incident = incidents[index]
+            created = incident.created_at + timedelta(hours=after_hours)
+            photo = process_photo(_placeholder(100 + n), UPLOAD_DIR)
+            session.add(
+                Event(
+                    incident_id=incident.id,
+                    type=kind,
+                    note=note,
+                    lat=incident.lat + ((n % 3) - 1) * 0.00004,
+                    lng=incident.lng + ((n % 5) - 2) * 0.00004,
+                    accuracy_m=6.0 + (n % 3) * 2,
+                    created_by=users[user_index].id,
+                    photo_file=photo.photo_file,
+                    thumb_file=photo.thumb_file,
+                    phash=photo.phash,
+                    captured_at=created,
+                    created_at=created,
+                )
+            )
+
         links = 0
         for group in CLUSTERS:
             for left, right in zip(group, group[1:]):
@@ -178,7 +356,8 @@ def main():
         session.commit()
 
     print(
-        f"Seeded {len(incidents)} incidents, {len(NOTES)} notes and {links} links."
+        f"Seeded {len(incidents)} incidents, {len(EVIDENCE)} evidence entries, "
+        f"{len(NOTES)} notes, {len(ARTICLES)} articles and {links} links."
     )
     print(
         "Demo logins: "
