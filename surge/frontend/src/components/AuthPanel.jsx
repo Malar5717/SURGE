@@ -2,10 +2,16 @@ import { useEffect, useState } from "react";
 import { login, signup } from "../api.js";
 
 function errorMessage(error) {
+  const detail =
+    typeof error.body?.detail === "string" ? error.body.detail : null;
   if (error.status === 401) return "Wrong handle or password";
-  if (error.status === 409) return "That handle is taken";
+  if (error.status === 403) return detail ?? "This account is suspended.";
+  if (error.status === 409) return detail ?? "That handle is taken";
   if (error.status === 422) {
-    return "Handle: 3-20 letters, digits or underscore. Password: 8-128 characters.";
+    return (
+      detail ??
+      "Handle: 3-20 letters, digits or underscore. Password: 8-128 characters."
+    );
   }
   if (error.status === 429) return "Too many attempts, try again later";
   return "Cannot reach the backend. Is it running on port 8000?";

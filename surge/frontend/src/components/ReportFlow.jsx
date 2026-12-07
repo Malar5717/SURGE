@@ -30,6 +30,7 @@ function ageText(iso) {
 function reasonFrom(body) {
   if (!body) return null;
   if (typeof body.detail === "string") return body.detail;
+  if (body.detail?.message) return body.detail.message;
   if (Array.isArray(body.detail) && body.detail[0]?.msg) {
     return body.detail[0].msg;
   }
@@ -54,6 +55,7 @@ export default function ReportFlow({
   const [message, setMessage] = useState("");
   const [duplicateId, setDuplicateId] = useState(null);
   const [needLogin, setNeedLogin] = useState(false);
+  const [flagged, setFlagged] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const { position, geoError, allowWeak, ready } = useGps(step === "details");
@@ -108,7 +110,17 @@ export default function ReportFlow({
   const acceptPhoto = (next) => {
     setPhoto(next);
     setPreview(URL.createObjectURL(next.blob));
+    setFlagged(false);
+    setMessage("");
     setStep("details");
+  };
+
+  const retake = () => {
+    setFlagged(false);
+    setMessage("");
+    setPhoto(null);
+    setPreview("");
+    setStep("camera");
   };
 
   const toggleLink = (id) => {
@@ -124,6 +136,7 @@ export default function ReportFlow({
   const fail = (error) => {
     setDuplicateId(null);
     setNeedLogin(false);
+    setFlagged(error.body?.detail?.code === "content_flagged");
     if (error.status === 401) {
       setMessage("Please log in again to post.");
       setNeedLogin(true);
@@ -133,7 +146,9 @@ export default function ReportFlow({
     } else if (error.status === 422) {
       setMessage(reasonFrom(error.body) ?? "Some details could not be accepted.");
     } else if (error.status === 429) {
-      setMessage("Too many posts in the last hour. Try again later.");
+      setMessage(
+        reasonFrom(error.body) ?? "Too many posts in the last hour. Try again later.",
+      );
     } else if (error.status === 413) {
       setMessage("That photo is too large.");
     } else {
@@ -147,6 +162,7 @@ export default function ReportFlow({
     setMessage("");
     setDuplicateId(null);
     setNeedLogin(false);
+    setFlagged(false);
 
     const form = new FormData();
     form.append("photo", photo.blob, "photo.jpg");
@@ -299,9 +315,26 @@ export default function ReportFlow({
         )}
 
         {message && (
-          <div className="report-message">
+          <div className={`report-message ${flagged ? "report-warning" : ""}`}>
             <p className="camera-error">{message}</p>
             <div className="report-message-actions">
+              {flagged && (
+                <>
+                  <button type="button" className="auth-btn" onClick={retake}>
+                    Retake photo
+                  </button>
+                  <button
+                    type="button"
+                    className="auth-btn auth-btn-plain"
+                    onClick={() => {
+                      setFlagged(false);
+                      setMessage("");
+                    }}
+                  >
+                    Edit details
+                  </button>
+                </>
+              )}
               {needLogin && (
                 <button type="button" className="auth-btn" onClick={onLogin}>
                   Log in

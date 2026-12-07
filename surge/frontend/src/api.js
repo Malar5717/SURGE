@@ -3,7 +3,9 @@ const BASE = "/api";
 async function getJson(path) {
   const response = await fetch(`${BASE}${path}`);
   if (!response.ok) {
-    throw new Error(`GET ${path} failed with ${response.status}`);
+    const error = new Error(`GET ${path} failed with ${response.status}`);
+    error.status = response.status;
+    throw error;
   }
   return response.json();
 }
@@ -20,6 +22,7 @@ async function sendJson(path, body) {
   if (!response.ok) {
     const error = new Error(`POST ${path} failed with ${response.status}`);
     error.status = response.status;
+    error.body = data;
     throw error;
   }
   return data;
@@ -99,6 +102,10 @@ export async function createArticle(incidentId, body) {
   return data;
 }
 
+export function createNote(incidentId, note) {
+  return createArticle(incidentId, { type: "note", note });
+}
+
 export function fetchIncident(id) {
   return getJson(`/incidents/${id}`);
 }
@@ -132,4 +139,62 @@ export function login(handle, password) {
 
 export function logout() {
   return sendJson("/auth/logout");
+}
+
+export function createReport(targetType, targetId, reason, detail) {
+  return sendJson("/reports", {
+    target_type: targetType,
+    target_id: targetId,
+    reason,
+    detail: detail || undefined,
+  });
+}
+
+export function fetchPublicConfig() {
+  return getJson("/health");
+}
+
+export function fetchModReports() {
+  return getJson("/mod/reports?status=open");
+}
+
+export function hideContent(targetType, targetId, reason, note) {
+  return sendJson("/mod/hide", {
+    target_type: targetType,
+    target_id: targetId,
+    reason,
+    note: note || undefined,
+  });
+}
+
+export function restoreContent(targetType, targetId, note) {
+  return sendJson("/mod/restore", {
+    target_type: targetType,
+    target_id: targetId,
+    note: note || undefined,
+  });
+}
+
+export function dismissReport(reportId, note) {
+  return sendJson(`/mod/reports/${reportId}/dismiss`, {
+    note: note || undefined,
+  });
+}
+
+export function banUser(handle, reason, note) {
+  return sendJson(`/mod/users/${encodeURIComponent(handle)}/ban`, {
+    reason,
+    note: note || undefined,
+  });
+}
+
+export function unbanUser(handle, reason, note) {
+  return sendJson(`/mod/users/${encodeURIComponent(handle)}/unban`, {
+    reason,
+    note: note || undefined,
+  });
+}
+
+export function fetchModLog() {
+  return getJson("/mod/log");
 }

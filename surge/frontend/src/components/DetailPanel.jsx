@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { fetchIncident } from "../api.js";
+import { fetchIncident, restoreContent } from "../api.js";
 import { GROUP_COLORS } from "../categories.js";
+import ReportDialog from "./ReportDialog.jsx";
 
 const EVENT_LABELS = {
   note: "Note",
@@ -86,30 +87,55 @@ export default function DetailPanel({
   knownIncidents,
   categories,
   user,
+  onLogin,
   onAddEvidence,
+  onAddNote,
   onAddArticle,
   refreshKey = 0,
 }) {
   const [incident, setIncident] = useState(null);
   const [status, setStatus] = useState("loading");
+  const [errorStatus, setErrorStatus] = useState(null);
+  const [report, setReport] = useState(null);
+  const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
     let active = true;
     setStatus("loading");
     setIncident(null);
+    setErrorStatus(null);
     fetchIncident(incidentId)
       .then((data) => {
         if (!active) return;
         setIncident(data);
         setStatus("ready");
       })
-      .catch(() => {
-        if (active) setStatus("error");
+      .catch((error) => {
+        if (!active) return;
+        setErrorStatus(error.status);
+        setStatus("error");
       });
     return () => {
       active = false;
     };
-  }, [incidentId, refreshKey]);
+  }, [incidentId, refreshKey, refresh]);
+
+  const restoreTarget = async (type, id) => {
+    try {
+      await restoreContent(type, id);
+      setRefresh((count) => count + 1);
+    } catch {
+      // The panel keeps the hidden mark if the restore fails.
+    }
+  };
+
+  const startReport = (type, id) => {
+    if (!user) {
+      onLogin?.();
+      return;
+    }
+    setReport({ type, id });
+  };
 
   const category = incident ? categories.get(incident.category) : null;
   const others = incident ? incident.group_size - 1 : 0;
@@ -133,11 +159,32 @@ export default function DetailPanel({
 
       {status === "loading" && <p className="panel-muted">Loading…</p>}
       {status === "error" && (
-        <p className="panel-error">Could not load this incident.</p>
+        <p className="panel-error">
+          {errorStatus === 404
+            ? "This incident was removed by a moderator."
+            : "Could not load this incident."}
+        </p>
       )}
 
       {status === "ready" && incident && (
         <>
+          {incident.visibility === "hidden" && (
+            <div className="hidden-banner">
+              <span>
+                Hidden by a moderator
+                {incident.hidden_reason ? ` (${incident.hidden_reason})` : ""}.
+              </span>
+              {user?.is_owner && (
+                <button
+                  type="button"
+                  className="auth-btn auth-btn-plain"
+                  onClick={() => restoreTarget("incident", incident.id)}
+                >
+                  Restore
+                </button>
+              )}
+            </div>
+          )}
           {incident.photo_url ? (
             <img
               className="panel-photo"
@@ -157,6 +204,13 @@ export default function DetailPanel({
               : "Reported"}{" "}
             {new Date(incident.created_at).toLocaleString()}
           </p>
+          <button
+            type="button"
+            className="report-link"
+            onClick={() => startReport("incident", incident.id)}
+          >
+            Report this incident
+          </button>
 
           {incident.evidence && (
             <section className="evidence-summary">
@@ -195,51 +249,104 @@ export default function DetailPanel({
             </button>
           )}
 
+          {user && onAddNote && (
+            <button
+              type="button"
+              className="auth-btn note-add"
+              onClick={() => onAddNote(incident)}
+            >
+              Add note
+            </button>
+          )}
+
           <ol className="timeline">
-            {incident.events.map((event) => (
-              <li key={event.id}>
-                {event.type === "article" ? (
-                  <ArticleEvent event={event} />
-                ) : (
-                  <div className="timeline-head">
-                    {event.thumb_url && (
-                      <a
-                        className="timeline-photo-link"
-                        href={`/api${event.photo_url}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        title="Open larger photo"
-                      >
-                        <img
-                          className="timeline-photo"
-                          src={`/api${event.thumb_url}`}
-                          alt={EVENT_LABELS[event.type] ?? "Timeline photo"}
-                        />
-                      </a>
-                    )}
-                    <div>
-                      <span className="timeline-type">
-                        {EVENT_LABELS[event.type] ?? event.type}
-                      </span>
-                      {event.note && (
-                        <span className="timeline-note"> — {event.note}</span>
-                      )}
-                      {event.distance_m != null && (
-                        <div className="timeline-distance">
-                          from about {Math.round(event.distance_m)} m away
+            {incident.events.map((event) => {
+              const hidden = event.visibility === "hidden";
+              const showContent = !hidden || user?.is_owner;
+              return (
+                <li key={event.id}>
+                  {!showContent ? (
+                    <div className="timeline-removed">
+                      Removed by a moderator
+                      {event.hidden_reason ? ` (${event.hidden_reason})` : ""}
+                    </div>
+                  ) : (
+                    <>
+                      {event.type === "article" ? (
+                        <ArticleEvent event={event} />
+                      ) : (
+                        <div className="timeline-head">
+                          {event.thumb_url && (
+                            <a
+                              className="timeline-photo-link"
+                              href={`/api${event.photo_url}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              title="Open larger photo"
+                            >
+                              <img
+                                className="timeline-photo"
+                                src={`/api${event.thumb_url}`}
+                                alt={EVENT_LABELS[event.type] ?? "Timeline photo"}
+                              />
+                            </a>
+                          )}
+                          <div>
+                            <span className="timeline-type">
+                              {EVENT_LABELS[event.type] ?? event.type}
+                            </span>
+                            {event.note && (
+                              <span className="timeline-note"> — {event.note}</span>
+                            )}
+                            {event.distance_m != null && (
+                              <div className="timeline-distance">
+                                from about {Math.round(event.distance_m)} m away
+                              </div>
+                            )}
+                          </div>
                         </div>
                       )}
-                    </div>
+                      {hidden && (
+                        <div className="hidden-banner">
+                          <span>
+                            Hidden by a moderator
+                            {event.hidden_reason
+                              ? ` (${event.hidden_reason})`
+                              : ""}
+                            .
+                          </span>
+                          {user?.is_owner && (
+                            <button
+                              type="button"
+                              className="auth-btn auth-btn-plain"
+                              onClick={() => restoreTarget("event", event.id)}
+                            >
+                              Restore
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                  <div className="timeline-time">
+                    {new Date(event.created_at).toLocaleString()}
+                    {!hidden &&
+                      event.type !== "article" &&
+                      event.created_by_handle &&
+                      ` · by @${event.created_by_handle}`}
                   </div>
-                )}
-                <div className="timeline-time">
-                  {new Date(event.created_at).toLocaleString()}
-                  {event.type !== "article" &&
-                    event.created_by_handle &&
-                    ` · by @${event.created_by_handle}`}
-                </div>
-              </li>
-            ))}
+                  {!hidden && (
+                    <button
+                      type="button"
+                      className="report-link"
+                      onClick={() => startReport("event", event.id)}
+                    >
+                      Report
+                    </button>
+                  )}
+                </li>
+              );
+            })}
           </ol>
 
           {others > 0 && (
@@ -277,6 +384,14 @@ export default function DetailPanel({
             </section>
           )}
         </>
+      )}
+
+      {report && (
+        <ReportDialog
+          targetType={report.type}
+          targetId={report.id}
+          onClose={() => setReport(null)}
+        />
       )}
     </aside>
   );

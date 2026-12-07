@@ -8,6 +8,7 @@ const URL_MAX = 500;
 function reasonFrom(body) {
   if (!body) return null;
   if (typeof body.detail === "string") return body.detail;
+  if (body.detail?.message) return body.detail.message;
   if (Array.isArray(body.detail) && body.detail[0]?.msg) {
     return body.detail[0].msg;
   }
@@ -20,6 +21,7 @@ export default function ArticleForm({ incident, onClose, onAdded, onLogin }) {
   const [link, setLink] = useState("");
   const [message, setMessage] = useState("");
   const [needLogin, setNeedLogin] = useState(false);
+  const [flagged, setFlagged] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const canSubmit =
@@ -30,6 +32,7 @@ export default function ArticleForm({ incident, onClose, onAdded, onLogin }) {
     setBusy(true);
     setMessage("");
     setNeedLogin(false);
+    setFlagged(false);
 
     const payload = { type: "article", title: title.trim() };
     if (text.trim()) payload.note = text.trim();
@@ -41,6 +44,7 @@ export default function ArticleForm({ incident, onClose, onAdded, onLogin }) {
     } catch (error) {
       const reason = reasonFrom(error.body);
       setNeedLogin(false);
+      setFlagged(error.body?.detail?.code === "content_flagged");
       if (error.status === 401) {
         setMessage("Please log in again to publish an article.");
         setNeedLogin(true);
@@ -122,15 +126,27 @@ export default function ArticleForm({ incident, onClose, onAdded, onLogin }) {
         </label>
 
         {message && (
-          <div className="report-message">
+          <div className={`report-message ${flagged ? "report-warning" : ""}`}>
             <p className="camera-error">{message}</p>
-            {needLogin && (
-              <div className="report-message-actions">
+            <div className="report-message-actions">
+              {flagged && (
+                <button
+                  type="button"
+                  className="auth-btn"
+                  onClick={() => {
+                    setFlagged(false);
+                    setMessage("");
+                  }}
+                >
+                  Edit article
+                </button>
+              )}
+              {needLogin && (
                 <button type="button" className="auth-btn" onClick={onLogin}>
                   Log in
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
 

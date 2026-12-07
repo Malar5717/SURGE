@@ -7,8 +7,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .db import get_session
+from .db import GRIEVANCE_CONTACT, OWNER_HANDLE, get_session
 from .models import AuthEvent, AuthSession, User
+from .rules import handle_is_allowed
 from .security import hash_password, hash_token, new_token, verify_password
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -24,6 +25,13 @@ LOGIN_WINDOW = timedelta(minutes=15)
 
 _LOGIN_ERROR = "wrong handle or password"
 _DUMMY_HASH = hash_password("dummy-password-for-timing")
+
+
+def _suspended_message() -> str:
+    """Explain a ban and how to appeal."""
+    if GRIEVANCE_CONTACT:
+        return f"this account is suspended; contact {GRIEVANCE_CONTACT} to appeal"
+    return "this account is suspended; contact the app owner to appeal"
 
 
 class Credentials(BaseModel):
@@ -86,22 +94,36 @@ def _create_session(session: Session, user: User) -> str:
     return token
 
 
-def current_user(
-    request: Request, session: Session = Depends(get_session)
-) -> User:
-    """Return the logged-in user or raise 401."""
+def _user_from_request(request: Request, session: Session) -> User | None:
     token = request.cookies.get(COOKIE_NAME)
     if not token:
-        raise HTTPException(status_code=401, detail="not logged in")
+        return None
 
     record = session.scalar(
         select(AuthSession).where(AuthSession.token_hash == hash_token(token))
     )
     if record is None or record.expires_at <= datetime.now(timezone.utc):
-        raise HTTPException(status_code=401, detail="not logged in")
+        return None
 
     user = session.get(User, record.user_id)
     if user is None or user.is_banned:
+        return None
+    return user
+
+
+def optional_user(
+    request: Request, session: Session = Depends(get_session)
+) -> User | None:
+    """Return the logged-in user if there is one, otherwise None."""
+    return _user_from_request(request, session)
+
+
+def current_user(
+    request: Request, session: Session = Depends(get_session)
+) -> User:
+    """Return the logged-in user or raise 401."""
+    user = _user_from_request(request, session)
+    if user is None:
         raise HTTPException(status_code=401, detail="not logged in")
     return user
 
@@ -120,6 +142,8 @@ def signup(
         raise HTTPException(status_code=429, detail="too many signups")
 
     handle_lower = payload.handle.lower()
+    if not handle_is_allowed(payload.handle):
+        raise HTTPException(status_code=422, detail="that handle is not allowed")
     if session.scalar(select(User.id).where(User.handle_lower == handle_lower)):
         raise HTTPException(status_code=409, detail="handle already taken")
 
@@ -168,11 +192,7 @@ def login(
     user = session.scalar(select(User).where(User.handle_lower == handle_lower))
     password_hash = user.password_hash if user else _DUMMY_HASH
 
-    if (
-        not verify_password(password_hash, payload.password)
-        or user is None
-        or user.is_banned
-    ):
+    if user is None or not verify_password(password_hash, payload.password):
         session.add(
             AuthEvent(
                 event="login_fail",
@@ -183,6 +203,9 @@ def login(
         )
         session.commit()
         raise HTTPException(status_code=401, detail=_LOGIN_ERROR)
+
+    if user.is_banned:
+        raise HTTPException(status_code=403, detail=_suspended_message())
 
     session.add(
         AuthEvent(event="login_ok", ip=ip, handle_tried=handle_lower, user_id=user.id)
@@ -212,7 +235,19 @@ def logout(
     response.delete_cookie(COOKIE_NAME, path="/")
 
 
+def is_owner(user: User) -> bool:
+    """Return whether the user is the configured owner handle."""
+    return bool(OWNER_HANDLE) and user.handle_lower == OWNER_HANDLE.lower()
+
+
+def require_owner(user: User = Depends(current_user)) -> User:
+    """Return the owner or raise 403."""
+    if not is_owner(user):
+        raise HTTPException(status_code=403, detail="owner only")
+    return user
+
+
 @router.get("/me")
 def me(user: User = Depends(current_user)):
-    """Return the current user's handle."""
-    return {"handle": user.handle}
+    """Return the current user's handle and owner flag."""
+    return {"handle": user.handle, "is_owner": is_owner(user)}

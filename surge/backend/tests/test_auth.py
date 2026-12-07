@@ -70,7 +70,7 @@ def test_wrong_password_and_unknown_handle_share_a_message(client):
 
 def test_me_works_with_cookie_and_gives_401_without(client):
     _signup(client)
-    assert client.get("/auth/me").json() == {"handle": "asha"}
+    assert client.get("/auth/me").json() == {"handle": "asha", "is_owner": False}
 
     client.cookies.clear()
     assert client.get("/auth/me").status_code == 401

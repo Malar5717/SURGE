@@ -14,6 +14,7 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 # Tests always use the separate test database.
 os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
+os.environ["OWNER_HANDLE"] = "owner"
 
 from app import models  # noqa: E402,F401  (registers tables)
 from app.db import Base, SessionLocal, engine  # noqa: E402
@@ -35,8 +36,9 @@ def clean_tables():
     with engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE auth_events, sessions, events, incident_links, "
-                "incidents, users RESTART IDENTITY CASCADE"
+                "TRUNCATE moderation_log, content_reports, "
+                "auth_events, sessions, events, incident_links, incidents, users "
+                "RESTART IDENTITY CASCADE"
             )
         )
     yield
@@ -65,6 +67,17 @@ def auth_client(client):
     )
     assert response.status_code == 201
     return client
+
+
+@pytest.fixture
+def owner_client():
+    """A separate client already logged in as the configured owner handle."""
+    with TestClient(app) as test_client:
+        response = test_client.post(
+            "/auth/signup", json={"handle": "owner", "password": "password123"}
+        )
+        assert response.status_code == 201
+        yield test_client
 
 
 @pytest.fixture

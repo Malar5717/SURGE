@@ -24,6 +24,7 @@ function haversineM(lat1, lng1, lat2, lng2) {
 function reasonFrom(body) {
   if (!body) return null;
   if (typeof body.detail === "string") return body.detail;
+  if (body.detail?.message) return body.detail.message;
   if (Array.isArray(body.detail) && body.detail[0]?.msg) {
     return body.detail[0].msg;
   }
@@ -44,6 +45,7 @@ export default function EvidenceFlow({
   const [note, setNote] = useState("");
   const [message, setMessage] = useState("");
   const [needLogin, setNeedLogin] = useState(false);
+  const [flagged, setFlagged] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const { position, geoError, allowWeak, ready } = useGps(step === "details");
@@ -56,7 +58,17 @@ export default function EvidenceFlow({
   const acceptPhoto = (next) => {
     setPhoto(next);
     setPreview(URL.createObjectURL(next.blob));
+    setFlagged(false);
+    setMessage("");
     setStep("details");
+  };
+
+  const retake = () => {
+    setFlagged(false);
+    setMessage("");
+    setPhoto(null);
+    setPreview("");
+    setStep("camera");
   };
 
   const radius = category?.radius_m ?? 30;
@@ -71,6 +83,7 @@ export default function EvidenceFlow({
 
   const fail = (error) => {
     setNeedLogin(false);
+    setFlagged(error.body?.detail?.code === "content_flagged");
     const reason = reasonFrom(error.body);
     if (error.status === 401) {
       setMessage("Please log in again to add evidence.");
@@ -93,6 +106,7 @@ export default function EvidenceFlow({
     setBusy(true);
     setMessage("");
     setNeedLogin(false);
+    setFlagged(false);
 
     const form = new FormData();
     form.append("photo", photo.blob, "photo.jpg");
@@ -208,15 +222,32 @@ export default function EvidenceFlow({
         </label>
 
         {message && (
-          <div className="report-message">
+          <div className={`report-message ${flagged ? "report-warning" : ""}`}>
             <p className="camera-error">{message}</p>
-            {needLogin && (
-              <div className="report-message-actions">
+            <div className="report-message-actions">
+              {flagged && (
+                <>
+                  <button type="button" className="auth-btn" onClick={retake}>
+                    Retake photo
+                  </button>
+                  <button
+                    type="button"
+                    className="auth-btn auth-btn-plain"
+                    onClick={() => {
+                      setFlagged(false);
+                      setMessage("");
+                    }}
+                  >
+                    Edit details
+                  </button>
+                </>
+              )}
+              {needLogin && (
                 <button type="button" className="auth-btn" onClick={onLogin}>
                   Log in
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
 

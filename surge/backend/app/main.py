@@ -13,20 +13,50 @@ from fastapi import (
     Query,
     UploadFile,
 )
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import and_, func, or_, select, text, true
+from sqlalchemy import and_, delete, func, or_, select, text, true
 from sqlalchemy.orm import Session, aliased
 
-from . import models  # noqa: F401  (registers tables on Base.metadata)
+from . import models, moderation_check  # noqa: F401  (registers tables)
 from .articles import ARTICLES_PER_HOUR, BODY_MAX, TITLE_MAX, URL_MAX
-from .auth import current_user, router as auth_router
+from .auth import (
+    current_user,
+    is_owner,
+    optional_user,
+    require_owner,
+    router as auth_router,
+)
 from .capture import validate_capture
 from .categories import CATEGORIES, CATEGORY_BY_SLUG
-from .db import Base, SENSITIVE_ENABLED, UPLOAD_DIR, engine, get_session
-from .models import Event, Incident, IncidentLink, User
+from .db import (
+    GRIEVANCE_CONTACT,
+    Base,
+    SENSITIVE_ENABLED,
+    UPLOAD_DIR,
+    engine,
+    get_session,
+)
+from .models import (
+    AuthSession,
+    ContentReport,
+    Event,
+    Incident,
+    IncidentLink,
+    ModerationLog,
+    User,
+)
+from .moderation import (
+    MODERATION_WARNINGS_PER_HOUR,
+    MOD_NOTE_MAX,
+    REASONS,
+    REPORT_DETAIL_MAX,
+    REPORTS_PER_HOUR,
+    REPORT_STATUSES,
+)
 from .logic import find_candidates, group_of, haversine_m, linked_ids, match_radius_m
 from .photos import remove_photos
+from .rules import find_personal_info, handle_is_allowed
 
 MAX_DESCRIPTION = 280
 MAX_LINKS = 3
@@ -48,7 +78,6 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="SURGE API", version="0.1.0", lifespan=lifespan)
 app.include_router(auth_router)
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-app.mount("/photos", StaticFiles(directory=UPLOAD_DIR), name="photos")
 
 
 class IncidentOut(BaseModel):
@@ -64,6 +93,8 @@ class IncidentOut(BaseModel):
     created_at: datetime
     photo_url: str | None
     thumb_url: str | None
+    visibility: str
+    hidden_reason: str | None = None
 
 
 class EventOut(BaseModel):
@@ -80,6 +111,8 @@ class EventOut(BaseModel):
     created_at: datetime
     photo_url: str | None
     thumb_url: str | None
+    visibility: str
+    hidden_reason: str | None = None
     distance_m: float | None = None
 
 
@@ -144,6 +177,73 @@ class LinkCoordsOut(BaseModel):
     b_lng: float
 
 
+class ReportCreate(BaseModel):
+    target_type: Literal["incident", "event"]
+    target_id: int
+    reason: str
+    detail: str | None = None
+
+
+class ReportOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    target_type: str
+    target_id: int
+    reason: str
+    detail: str | None
+    status: str
+    created_at: datetime
+
+
+class TargetPreview(BaseModel):
+    kind: str
+    category: str
+    text: str
+    thumb_url: str | None
+
+
+class ReportQueueItem(ReportOut):
+    reporter_handle: str | None
+    open_reports: int
+    reporter_handles: list[str]
+    target: TargetPreview
+
+
+class ModHideIn(BaseModel):
+    target_type: Literal["incident", "event"]
+    target_id: int
+    reason: str
+    note: str | None = None
+
+
+class ModRestoreIn(BaseModel):
+    target_type: Literal["incident", "event"]
+    target_id: int
+    note: str | None = None
+
+
+class ModNoteIn(BaseModel):
+    note: str | None = None
+
+
+class ModBanIn(BaseModel):
+    reason: str
+    note: str | None = None
+
+
+class ModerationLogOut(BaseModel):
+    id: int
+    actor_handle: str | None
+    action: str
+    target_type: str | None
+    target_id: int | None
+    user_handle: str | None
+    reason: str | None
+    note: str | None
+    created_at: datetime
+
+
 class EventCreate(BaseModel):
     type: Literal["note", "reported", "still_there", "fixed", "article"]
     note: str | None = None
@@ -169,14 +269,29 @@ def _article_count(session: Session, incident_id: int) -> int:
     return session.scalar(
         select(func.count())
         .select_from(Event)
-        .where(Event.incident_id == incident_id, Event.type == "article")
+        .where(
+            Event.incident_id == incident_id,
+            Event.type == "article",
+            Event.visibility == "visible",
+        )
     )
 
 
-def _event_out(event: Event) -> EventOut:
-    """Serialize an event, adding how far away evidence was recorded."""
+def _event_out(event: Event, user: User | None) -> EventOut:
+    """Serialize an event, hiding content from non-owners and adding distance."""
     out = EventOut.model_validate(event)
-    if event.type in EVIDENCE_TYPES and event.lat is not None and event.lng is not None:
+    owner = user is not None and is_owner(user)
+    if event.visibility == "hidden" and not owner:
+        out.note = None
+        out.title = None
+        out.url = None
+        out.url_domain = None
+        out.created_by_handle = None
+        out.photo_url = None
+        out.thumb_url = None
+    if (
+        event.visibility == "visible" or owner
+    ) and event.type in EVIDENCE_TYPES and event.lat is not None and event.lng is not None:
         distance = haversine_m(event.lat, event.lng, event.incident.lat, event.incident.lng)
         out.distance_m = float(round(distance / 5) * 5)
     return out
@@ -193,9 +308,13 @@ def _events_for(session: Session, incident_id: int) -> list[Event]:
     )
 
 
-def _evidence_summary(session: Session, incident_id: int) -> EvidenceSummary:
+def _evidence_summary(
+    session: Session, incident_id: int, user: User | None
+) -> EvidenceSummary:
     """Count reports and evidence for one incident and its linked group."""
-    group_ids = group_of(session, incident_id)
+    group_ids = group_of(
+        session, incident_id, include_hidden=user is not None and is_owner(user)
+    )
     counts = {kind: 0 for kind in EVIDENCE_SUMMARY_TYPES}
     contributors = set()
     last = None
@@ -203,6 +322,7 @@ def _evidence_summary(session: Session, incident_id: int) -> EvidenceSummary:
         select(Event.type, Event.created_by, Event.created_at).where(
             Event.incident_id == incident_id,
             Event.type.in_(EVIDENCE_SUMMARY_TYPES),
+            Event.visibility == "visible",
         )
     ):
         counts[kind] += 1
@@ -215,6 +335,7 @@ def _evidence_summary(session: Session, incident_id: int) -> EvidenceSummary:
             Event.incident_id.in_(group_ids),
             Event.type.in_(EVIDENCE_SUMMARY_TYPES),
             Event.created_by.is_not(None),
+            Event.visibility == "visible",
         )
     )
     return EvidenceSummary(
@@ -225,13 +346,16 @@ def _evidence_summary(session: Session, incident_id: int) -> EvidenceSummary:
     )
 
 
-def _detail(session: Session, incident: Incident) -> IncidentDetail:
+def _detail(session: Session, incident: Incident, user: User | None) -> IncidentDetail:
+    owner = user is not None and is_owner(user)
     return IncidentDetail(
         **IncidentOut.model_validate(incident).model_dump(),
-        events=[_event_out(e) for e in _events_for(session, incident.id)],
-        linked_incident_ids=linked_ids(session, incident.id),
-        group_size=len(group_of(session, incident.id)),
-        evidence=_evidence_summary(session, incident.id),
+        events=[_event_out(e, user) for e in _events_for(session, incident.id)],
+        linked_incident_ids=linked_ids(
+            session, incident.id, include_hidden=owner
+        ),
+        group_size=len(group_of(session, incident.id, include_hidden=owner)),
+        evidence=_evidence_summary(session, incident.id, user),
         article_count=_article_count(session, incident.id),
     )
 
@@ -241,6 +365,154 @@ def _get_incident(session: Session, incident_id: int) -> Incident:
     if incident is None:
         raise HTTPException(status_code=404, detail="incident not found")
     return incident
+
+
+def _clean_text(value: str | None, limit: int, field: str) -> str | None:
+    """Trim a plain-text field and enforce its limit."""
+    if value is None:
+        return None
+    cleaned = _plain(value) or None
+    if cleaned is not None and len(cleaned) > limit:
+        raise HTTPException(
+            status_code=422, detail=f"{field} is longer than {limit} characters"
+        )
+    return cleaned
+
+
+def _reject_personal_info(*values: str | None) -> None:
+    """Reject text that looks like it contains a phone, Aadhaar or email."""
+    for value in values:
+        kind = find_personal_info(value)
+        if kind is not None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"text looks like it contains a {kind}; remove it and try again",
+            )
+
+
+def _reason(value: str) -> str:
+    if value not in REASONS:
+        raise HTTPException(status_code=422, detail="unknown reason")
+    return value
+
+
+def _target(session: Session, target_type: str, target_id: int):
+    """Return an incident or event, or raise 404."""
+    if target_type == "incident":
+        return _get_incident(session, target_id)
+    event = session.get(Event, target_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="event not found")
+    return event
+
+
+def _target_hidden(target) -> bool:
+    if isinstance(target, Incident):
+        return target.visibility == "hidden"
+    return (
+        target.visibility == "hidden"
+        or target.incident.visibility == "hidden"
+    )
+
+
+def _target_author(target) -> int | None:
+    return target.created_by
+
+
+def _reports_in_scope(
+    session: Session,
+    target_type: str,
+    target_id: int,
+    statuses: tuple[str, ...] = ("open",),
+) -> list[ContentReport]:
+    """Return reports on a target, including an incident's events."""
+    conditions = [
+        ContentReport.status.in_(statuses),
+        ContentReport.target_type == target_type,
+        ContentReport.target_id == target_id,
+    ]
+    if target_type == "incident":
+        event_ids = select(Event.id).where(Event.incident_id == target_id)
+        conditions = [
+            ContentReport.status.in_(statuses),
+            or_(
+                and_(
+                    ContentReport.target_type == "incident",
+                    ContentReport.target_id == target_id,
+                ),
+                and_(
+                    ContentReport.target_type == "event",
+                    ContentReport.target_id.in_(event_ids),
+                ),
+            ),
+        ]
+    return list(session.scalars(select(ContentReport).where(*conditions)))
+
+
+def _mark_reports(
+    session: Session,
+    target_type: str,
+    target_id: int,
+    status: str,
+    now: datetime,
+    from_statuses: tuple[str, ...] = ("open",),
+) -> None:
+    for report in _reports_in_scope(
+        session, target_type, target_id, from_statuses
+    ):
+        report.status = status
+        report.handled_at = now
+
+
+def _preview(session: Session, target_type: str, target_id: int) -> TargetPreview:
+    """Build the short target preview used by the queue."""
+    target = _target(session, target_type, target_id)
+    if isinstance(target, Incident):
+        text = target.description or ""
+        return TargetPreview(
+            kind="incident",
+            category=target.category,
+            text=text[:120],
+            thumb_url=target.thumb_url,
+        )
+    text = target.note or target.title or ""
+    return TargetPreview(
+        kind="event",
+        category=target.incident.category,
+        text=text[:120],
+        thumb_url=target.thumb_url,
+    )
+
+
+def _log(
+    session: Session,
+    actor: User | None,
+    action: str,
+    *,
+    target_type: str | None = None,
+    target_id: int | None = None,
+    user_id: int | None = None,
+    reason: str | None = None,
+    note: str | None = None,
+) -> None:
+    session.add(
+        ModerationLog(
+            actor_id=actor.id if actor is not None else None,
+            action=action,
+            target_type=target_type,
+            target_id=target_id,
+            user_id=user_id,
+            reason=reason,
+            note=note,
+        )
+    )
+
+
+def _handle(session: Session, user_id: int | None) -> str | None:
+    if user_id is None:
+        return None
+    user = session.get(User, user_id)
+    return user.handle if user else None
 
 
 def _require_category(slug: str, *, for_posting: bool = False) -> None:
@@ -254,11 +526,81 @@ def _require_category(slug: str, *, for_posting: bool = False) -> None:
         )
 
 
+def _model_check(
+    session: Session,
+    user: User,
+    texts: list[str | None],
+    image_path,
+    category: str,
+) -> None:
+    """Warn, pause or let the post through before it is saved."""
+    if not moderation_check.enabled():
+        return
+
+    warnings = session.scalar(
+        select(func.count())
+        .select_from(ModerationLog)
+        .where(
+            ModerationLog.action == "model_warn",
+            ModerationLog.user_id == user.id,
+            ModerationLog.created_at
+            >= datetime.now(timezone.utc) - timedelta(hours=1),
+        )
+    )
+    if warnings >= MODERATION_WARNINGS_PER_HOUR:
+        raise HTTPException(
+            status_code=429, detail="Posting is paused for the rest of this hour"
+        )
+
+    try:
+        flagged = moderation_check.check_content(texts, image_path, category)
+    except moderation_check.ModerationError:
+        _log(
+            session,
+            None,
+            "model_error",
+            user_id=user.id,
+            note="moderation service error",
+        )
+        session.commit()
+        return
+
+    if not flagged:
+        return
+
+    _log(
+        session,
+        None,
+        "model_warn",
+        user_id=user.id,
+        note=", ".join(flagged)[:MOD_NOTE_MAX],
+    )
+    session.commit()
+
+    reasons = moderation_check.plain_words(flagged)
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "code": "content_flagged",
+            "message": (
+                "This looks like it may break the community rules "
+                f"({', '.join(reasons)}). Please reword it or retake the photo, "
+                "then try again."
+            ),
+            "categories": reasons,
+        },
+    )
+
+
 @app.get("/health")
 def health(session: Session = Depends(get_session)):
     """Return ok after a successful database round trip."""
     session.execute(text("SELECT 1"))
-    return {"status": "ok", "database": "ok"}
+    return {
+        "status": "ok",
+        "database": "ok",
+        "grievance_contact": GRIEVANCE_CONTACT or None,
+    }
 
 
 @app.get("/categories", response_model=list[CategoryOut])
@@ -312,6 +654,7 @@ def create_incident(
             status_code=422,
             detail=f"description is longer than {MAX_DESCRIPTION} characters",
         )
+    _reject_personal_info(description)
 
     capture = validate_capture(
         session,
@@ -334,7 +677,7 @@ def create_incident(
     candidate_ids = {
         incident.id
         for _, incident in find_candidates(
-            session, category, lat, lng, accuracy_m
+            session, category, lat, lng, accuracy_m, include_hidden=is_owner(user)
         )
     }
     if any(other_id not in candidate_ids for other_id in link_ids):
@@ -342,6 +685,18 @@ def create_incident(
         raise HTTPException(
             status_code=422, detail="can only link to nearby suggested incidents"
         )
+
+    try:
+        _model_check(
+            session,
+            user,
+            [description],
+            UPLOAD_DIR / processed.photo_file,
+            category,
+        )
+    except HTTPException:
+        remove_photos(UPLOAD_DIR, processed.photo_file, processed.thumb_file)
+        raise
 
     incident = Incident(
         category=category,
@@ -375,11 +730,12 @@ def create_incident(
         remove_photos(UPLOAD_DIR, processed.photo_file, processed.thumb_file)
         raise
     session.refresh(incident)
-    return _detail(session, incident)
+    return _detail(session, incident, user)
 
 
 @app.get("/incidents", response_model=list[IncidentListOut])
 def list_incidents(
+    user: User | None = Depends(optional_user),
     session: Session = Depends(get_session),
     min_lat: Annotated[float | None, Query(ge=-90, le=90)] = None,
     max_lat: Annotated[float | None, Query(ge=-90, le=90)] = None,
@@ -388,6 +744,8 @@ def list_incidents(
 ):
     """List incidents, optionally limited to a lat/lng bounding box."""
     stmt = select(Incident)
+    if user is None or not is_owner(user):
+        stmt = stmt.where(Incident.visibility == "visible")
     if min_lat is not None:
         stmt = stmt.where(Incident.lat >= min_lat)
     if max_lat is not None:
@@ -404,6 +762,7 @@ def list_incidents(
             .where(
                 Event.incident_id.in_([incident.id for incident in incidents]),
                 Event.type.in_(EVIDENCE_TYPES),
+                Event.visibility == "visible",
             )
             .group_by(Event.incident_id)
         )
@@ -415,6 +774,7 @@ def list_incidents(
             .where(
                 Event.incident_id.in_([incident.id for incident in incidents]),
                 Event.type == "article",
+                Event.visibility == "visible",
             )
             .group_by(Event.incident_id)
         )
@@ -435,6 +795,7 @@ def incident_candidates(
     lat: Annotated[float, Query(ge=-90, le=90)],
     lng: Annotated[float, Query(ge=-180, le=180)],
     accuracy_m: float | None = None,
+    user: User | None = Depends(optional_user),
     session: Session = Depends(get_session),
 ):
     """Return up to three nearby incidents of the same category, nearest first."""
@@ -445,15 +806,27 @@ def incident_candidates(
             distance_m=round(distance, 1),
         )
         for distance, incident in find_candidates(
-            session, category, lat, lng, accuracy_m
+            session,
+            category,
+            lat,
+            lng,
+            accuracy_m,
+            include_hidden=user is not None and is_owner(user),
         )
     ]
 
 
 @app.get("/incidents/{incident_id}", response_model=IncidentDetail)
-def get_incident(incident_id: int, session: Session = Depends(get_session)):
+def get_incident(
+    incident_id: int,
+    user: User | None = Depends(optional_user),
+    session: Session = Depends(get_session),
+):
     """Return one incident with its events, oldest first."""
-    return _detail(session, _get_incident(session, incident_id))
+    incident = _get_incident(session, incident_id)
+    if incident.visibility == "hidden" and (user is None or not is_owner(user)):
+        raise HTTPException(status_code=404, detail="incident not found")
+    return _detail(session, incident, user)
 
 
 @app.post(
@@ -483,6 +856,8 @@ def add_event(
                 status_code=422,
                 detail=f"note is longer than {MAX_NOTE} characters",
             )
+        _reject_personal_info(note)
+        _model_check(session, user, [note], None, incident.category)
         event = Event(
             incident_id=incident.id,
             type="note",
@@ -508,6 +883,8 @@ def add_event(
                 status_code=422,
                 detail=f"article text is longer than {BODY_MAX} characters",
             )
+
+        _reject_personal_info(title, text)
 
         link = (payload.url or "").strip() or None
         if link is not None:
@@ -541,6 +918,8 @@ def add_event(
                 status_code=429, detail="too many articles, try again later"
             )
 
+        _model_check(session, user, [title, text], None, incident.category)
+
         event = Event(
             incident_id=incident.id,
             type="article",
@@ -559,7 +938,7 @@ def add_event(
     session.add(event)
     session.commit()
     session.refresh(event)
-    return _event_out(event)
+    return _event_out(event, user)
 
 
 @app.post(
@@ -620,6 +999,7 @@ def add_evidence(
             status_code=422,
             detail=f"note is longer than {MAX_NOTE} characters",
         )
+    _reject_personal_info(note)
 
     capture = validate_capture(
         session,
@@ -645,6 +1025,18 @@ def add_evidence(
             ),
         )
 
+    try:
+        _model_check(
+            session,
+            user,
+            [note],
+            UPLOAD_DIR / capture.photo.photo_file,
+            incident.category,
+        )
+    except HTTPException:
+        remove_photos(UPLOAD_DIR, *files)
+        raise
+
     event = Event(
         incident_id=incident.id,
         type=type,
@@ -666,7 +1058,7 @@ def add_evidence(
         remove_photos(UPLOAD_DIR, *files)
         raise
     session.refresh(event)
-    return _event_out(event)
+    return _event_out(event, user)
 
 
 @app.post("/incidents/{incident_id}/links", response_model=LinkOut, status_code=201)
@@ -711,8 +1103,335 @@ def delete_link(
     session.commit()
 
 
+@app.post("/reports", response_model=ReportOut, status_code=201)
+def create_report(
+    payload: ReportCreate,
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    """Store a report on an incident or one of its timeline entries."""
+    reason = _reason(payload.reason)
+    detail = _clean_text(payload.detail, REPORT_DETAIL_MAX, "detail")
+    hourly = session.scalar(
+        select(func.count())
+        .select_from(ContentReport)
+        .where(
+            ContentReport.reporter_id == user.id,
+            ContentReport.created_at >= datetime.now(timezone.utc) - timedelta(hours=1),
+        )
+    )
+    if hourly >= REPORTS_PER_HOUR:
+        raise HTTPException(status_code=429, detail="too many reports, try again later")
+
+    target = _target(session, payload.target_type, payload.target_id)
+    if target.created_by == user.id:
+        raise HTTPException(status_code=422, detail="you cannot report your own content")
+    if _target_hidden(target):
+        raise HTTPException(status_code=409, detail="content is already hidden")
+    duplicate = session.scalar(
+        select(ContentReport.id).where(
+            ContentReport.reporter_id == user.id,
+            ContentReport.target_type == payload.target_type,
+            ContentReport.target_id == payload.target_id,
+        )
+    )
+    if duplicate is not None:
+        raise HTTPException(status_code=409, detail="you already reported this")
+
+    report = ContentReport(
+        reporter_id=user.id,
+        target_type=payload.target_type,
+        target_id=payload.target_id,
+        reason=reason,
+        detail=detail,
+    )
+    session.add(report)
+    session.commit()
+    session.refresh(report)
+    return report
+
+
+@app.get("/mod/reports", response_model=list[ReportQueueItem])
+def mod_reports(
+    status: str = "open",
+    owner: User = Depends(require_owner),
+    session: Session = Depends(get_session),
+):
+    """Return the reports queue, newest first, with target previews."""
+    if status not in REPORT_STATUSES:
+        raise HTTPException(status_code=422, detail="unknown report status")
+    reports = list(
+        session.scalars(
+            select(ContentReport)
+            .where(ContentReport.status == status)
+            .order_by(ContentReport.created_at.desc(), ContentReport.id.desc())
+        )
+    )
+    items = []
+    for report in reports:
+        open_reports = list(
+            session.scalars(
+                select(ContentReport).where(
+                    ContentReport.status == "open",
+                    ContentReport.target_type == report.target_type,
+                    ContentReport.target_id == report.target_id,
+                )
+            )
+        )
+        handles = [
+            handle
+            for handle in (
+                _handle(session, entry.reporter_id) for entry in open_reports
+            )
+            if handle
+        ]
+        items.append(
+            ReportQueueItem(
+                **ReportOut.model_validate(report).model_dump(),
+                reporter_handle=_handle(session, report.reporter_id),
+                open_reports=len(open_reports),
+                reporter_handles=handles,
+                target=_preview(session, report.target_type, report.target_id),
+            )
+        )
+    return items
+
+
+@app.post("/mod/hide")
+def mod_hide(
+    payload: ModHideIn,
+    owner: User = Depends(require_owner),
+    session: Session = Depends(get_session),
+):
+    """Hide an incident or one of its entries and settle its open reports."""
+    reason = _reason(payload.reason)
+    note = _clean_text(payload.note, MOD_NOTE_MAX, "note")
+    target = _target(session, payload.target_type, payload.target_id)
+    if _target_hidden(target):
+        raise HTTPException(status_code=409, detail="content is already hidden")
+    if isinstance(target, Event) and target.type == "reported":
+        raise HTTPException(
+            status_code=422, detail="hide the incident instead of its reported entry"
+        )
+
+    now = datetime.now(timezone.utc)
+    target.visibility = "hidden"
+    target.hidden_reason = reason
+    target.hidden_at = now
+    _mark_reports(session, payload.target_type, payload.target_id, "actioned", now)
+    _log(
+        session,
+        owner,
+        "hide",
+        target_type=payload.target_type,
+        target_id=payload.target_id,
+        user_id=_target_author(target),
+        reason=reason,
+        note=note,
+    )
+    session.commit()
+    return {
+        "target_type": payload.target_type,
+        "target_id": payload.target_id,
+        "visibility": "hidden",
+    }
+
+
+@app.post("/mod/restore")
+def mod_restore(
+    payload: ModRestoreIn,
+    owner: User = Depends(require_owner),
+    session: Session = Depends(get_session),
+):
+    """Make a hidden incident or entry visible again."""
+    note = _clean_text(payload.note, MOD_NOTE_MAX, "note")
+    target = _target(session, payload.target_type, payload.target_id)
+    if not _target_hidden(target):
+        raise HTTPException(status_code=409, detail="content is not hidden")
+
+    now = datetime.now(timezone.utc)
+    target.visibility = "visible"
+    target.hidden_reason = None
+    target.hidden_at = None
+    _mark_reports(
+        session,
+        payload.target_type,
+        payload.target_id,
+        "dismissed",
+        now,
+        from_statuses=("open", "actioned"),
+    )
+    _log(
+        session,
+        owner,
+        "restore",
+        target_type=payload.target_type,
+        target_id=payload.target_id,
+        user_id=_target_author(target),
+        note=note,
+    )
+    session.commit()
+    return {
+        "target_type": payload.target_type,
+        "target_id": payload.target_id,
+        "visibility": "visible",
+    }
+
+
+@app.post("/mod/reports/{report_id}/dismiss")
+def mod_dismiss(
+    report_id: int,
+    payload: ModNoteIn,
+    owner: User = Depends(require_owner),
+    session: Session = Depends(get_session),
+):
+    """Dismiss one open report."""
+    report = session.get(ContentReport, report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="report not found")
+    if report.status != "open":
+        raise HTTPException(status_code=409, detail="report is not open")
+    note = _clean_text(payload.note, MOD_NOTE_MAX, "note")
+    target = _target(session, report.target_type, report.target_id)
+
+    report.status = "dismissed"
+    report.handled_at = datetime.now(timezone.utc)
+    _log(
+        session,
+        owner,
+        "dismiss",
+        target_type=report.target_type,
+        target_id=report.target_id,
+        user_id=_target_author(target),
+        reason=report.reason,
+        note=note,
+    )
+    session.commit()
+    return {"id": report.id, "status": "dismissed"}
+
+
+@app.post("/mod/users/{handle}/ban")
+def mod_ban(
+    handle: str,
+    payload: ModBanIn,
+    owner: User = Depends(require_owner),
+    session: Session = Depends(get_session),
+):
+    """Ban an account and end its sessions at once."""
+    user = session.scalar(select(User).where(User.handle_lower == handle.lower()))
+    if user is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    if user.id == owner.id:
+        raise HTTPException(status_code=422, detail="you cannot ban yourself")
+    if user.is_banned:
+        raise HTTPException(status_code=409, detail="user is already banned")
+    reason = _reason(payload.reason)
+    note = _clean_text(payload.note, MOD_NOTE_MAX, "note")
+
+    user.is_banned = True
+    session.execute(delete(AuthSession).where(AuthSession.user_id == user.id))
+    _log(
+        session,
+        owner,
+        "ban",
+        target_type="user",
+        target_id=user.id,
+        user_id=user.id,
+        reason=reason,
+        note=note,
+    )
+    session.commit()
+    return {"handle": user.handle, "is_banned": True}
+
+
+@app.post("/mod/users/{handle}/unban")
+def mod_unban(
+    handle: str,
+    payload: ModBanIn,
+    owner: User = Depends(require_owner),
+    session: Session = Depends(get_session),
+):
+    """Lift a ban."""
+    user = session.scalar(select(User).where(User.handle_lower == handle.lower()))
+    if user is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    if not user.is_banned:
+        raise HTTPException(status_code=409, detail="user is not banned")
+    reason = _reason(payload.reason)
+    note = _clean_text(payload.note, MOD_NOTE_MAX, "note")
+
+    user.is_banned = False
+    _log(
+        session,
+        owner,
+        "unban",
+        target_type="user",
+        target_id=user.id,
+        user_id=user.id,
+        reason=reason,
+        note=note,
+    )
+    session.commit()
+    return {"handle": user.handle, "is_banned": False}
+
+
+@app.get("/mod/log", response_model=list[ModerationLogOut])
+def mod_log(
+    owner: User = Depends(require_owner),
+    session: Session = Depends(get_session),
+):
+    """Return the moderation log, newest first."""
+    rows = session.scalars(
+        select(ModerationLog).order_by(
+            ModerationLog.created_at.desc(), ModerationLog.id.desc()
+        )
+    )
+    return [
+        ModerationLogOut(
+            id=row.id,
+            actor_handle=_handle(session, row.actor_id),
+            action=row.action,
+            target_type=row.target_type,
+            target_id=row.target_id,
+            user_handle=_handle(session, row.user_id),
+            reason=row.reason,
+            note=row.note,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]
+
+
+@app.get("/photos/{name}")
+def get_photo(
+    name: str,
+    user: User | None = Depends(optional_user),
+    session: Session = Depends(get_session),
+):
+    """Serve a stored photo unless it or its incident is hidden."""
+    event = session.scalar(
+        select(Event).where(
+            or_(Event.photo_file == name, Event.thumb_file == name)
+        )
+    )
+    owner = user is not None and is_owner(user)
+    if event is None:
+        raise HTTPException(status_code=404, detail="photo not found")
+    if (
+        event.visibility == "hidden" or event.incident.visibility == "hidden"
+    ) and not owner:
+        raise HTTPException(status_code=404, detail="photo not found")
+    path = UPLOAD_DIR / name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="photo not found")
+    return FileResponse(
+        path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=300"}
+    )
+
+
 @app.get("/links", response_model=list[LinkCoordsOut])
 def list_links(
+    user: User | None = Depends(optional_user),
     session: Session = Depends(get_session),
     min_lat: Annotated[float | None, Query(ge=-90, le=90)] = None,
     max_lat: Annotated[float | None, Query(ge=-90, le=90)] = None,
@@ -735,6 +1454,10 @@ def list_links(
         .join(b, b.id == IncidentLink.incident_b)
         .order_by(IncidentLink.incident_a, IncidentLink.incident_b)
     )
+    if user is None or not is_owner(user):
+        stmt = stmt.where(
+            a.visibility == "visible", b.visibility == "visible"
+        )
 
     def inside(side):
         conditions = []

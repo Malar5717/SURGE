@@ -19,6 +19,8 @@ import ArticleForm from "./ArticleForm.jsx";
 import DetailPanel from "./DetailPanel.jsx";
 import EvidenceFlow from "./EvidenceFlow.jsx";
 import FilterChips from "./FilterChips.jsx";
+import Footer from "./Footer.jsx";
+import NoteForm from "./NoteForm.jsx";
 import ReportFlow from "./ReportFlow.jsx";
 
 const CHENNAI = [13.0827, 80.2707];
@@ -86,6 +88,7 @@ export default function MapView({ user, onAuth, onLogout }) {
   const [reportOpen, setReportOpen] = useState(false);
   const [evidenceFor, setEvidenceFor] = useState(null);
   const [articleFor, setArticleFor] = useState(null);
+  const [noteFor, setNoteFor] = useState(null);
   const [detailTick, setDetailTick] = useState(0);
   const [loginTick, setLoginTick] = useState(0);
   const requestId = useRef(0);
@@ -229,6 +232,7 @@ export default function MapView({ user, onAuth, onLogout }) {
     setReportOpen(false);
     setEvidenceFor(null);
     setArticleFor(null);
+    setNoteFor(null);
     setLoginTick((count) => count + 1);
   };
 
@@ -247,6 +251,11 @@ export default function MapView({ user, onAuth, onLogout }) {
           : incident,
       ),
     );
+  };
+
+  const handleNoteAdded = () => {
+    setNoteFor(null);
+    setDetailTick((count) => count + 1);
   };
 
   return (
@@ -303,6 +312,11 @@ export default function MapView({ user, onAuth, onLogout }) {
 
       <div className="overlay-top">
         <div className="auth-row">
+          {user?.is_owner && (
+            <a className="auth-btn" href="#/mod">
+              Moderation
+            </a>
+          )}
           <button type="button" className="auth-btn" onClick={startReport}>
             Report
           </button>
@@ -339,7 +353,9 @@ export default function MapView({ user, onAuth, onLogout }) {
           knownIncidents={knownIncidents}
           categories={categoryBySlug.current}
           user={user}
+          onLogin={handleLoginRequest}
           onAddEvidence={setEvidenceFor}
+          onAddNote={setNoteFor}
           onAddArticle={setArticleFor}
           refreshKey={detailTick}
         />
@@ -364,6 +380,15 @@ export default function MapView({ user, onAuth, onLogout }) {
         />
       )}
 
+      {noteFor && (
+        <NoteForm
+          incident={noteFor}
+          onClose={() => setNoteFor(null)}
+          onAdded={handleNoteAdded}
+          onLogin={handleLoginRequest}
+        />
+      )}
+
       {reportOpen && (
         <ReportFlow
           categories={categories}
@@ -373,6 +398,8 @@ export default function MapView({ user, onAuth, onLogout }) {
           onLogin={handleLoginRequest}
         />
       )}
+
+      <Footer />
     </div>
   );
 }

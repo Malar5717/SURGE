@@ -48,6 +48,8 @@ def find_candidates(
     lat: float,
     lng: float,
     accuracy_m: float | None = None,
+    *,
+    include_hidden: bool = False,
 ) -> list[tuple[float, Incident]]:
     """Return up to three nearby same-category incidents, nearest first."""
     radius = match_radius_m(category, accuracy_m)
@@ -61,9 +63,15 @@ def find_candidates(
         Incident.lng >= min_lng,
         Incident.lng <= max_lng,
         Incident.events.any(
-            and_(Event.created_at >= cutoff, Event.type != "article")
+            and_(
+                Event.created_at >= cutoff,
+                Event.type != "article",
+                Event.visibility == "visible",
+            )
         ),
     )
+    if not include_hidden:
+        stmt = stmt.where(Incident.visibility == "visible")
 
     found = []
     for incident in session.scalars(stmt):
@@ -75,7 +83,9 @@ def find_candidates(
     return found[:MAX_CANDIDATES]
 
 
-def linked_ids(session: Session, incident_id: int) -> list[int]:
+def linked_ids(
+    session: Session, incident_id: int, *, include_hidden: bool = False
+) -> list[int]:
     """Return the ids directly linked to an incident, sorted."""
     rows = session.execute(
         select(IncidentLink.incident_a, IncidentLink.incident_b).where(
@@ -83,10 +93,22 @@ def linked_ids(session: Session, incident_id: int) -> list[int]:
             | (IncidentLink.incident_b == incident_id)
         )
     )
-    return sorted(b if a == incident_id else a for a, b in rows)
+    ids = sorted(b if a == incident_id else a for a, b in rows)
+    if include_hidden or not ids:
+        return ids
+    visible = set(
+        session.scalars(
+            select(Incident.id).where(
+                Incident.id.in_(ids), Incident.visibility == "visible"
+            )
+        )
+    )
+    return [other for other in ids if other in visible]
 
 
-def group_of(session: Session, incident_id: int) -> set[int]:
+def group_of(
+    session: Session, incident_id: int, *, include_hidden: bool = False
+) -> set[int]:
     """Return every incident id reachable from this one through links."""
     seen = {incident_id}
     queue = [incident_id]
@@ -98,8 +120,13 @@ def group_of(session: Session, incident_id: int) -> set[int]:
             )
         ):
             for neighbour in (a, b):
-                if neighbour not in seen:
-                    seen.add(neighbour)
-                    queue.append(neighbour)
+                if neighbour in seen:
+                    continue
+                if not include_hidden:
+                    linked = session.get(Incident, neighbour)
+                    if linked is None or linked.visibility != "visible":
+                        continue
+                seen.add(neighbour)
+                queue.append(neighbour)
     return seen
 

@@ -8,7 +8,15 @@ from PIL import Image, ImageDraw
 from sqlalchemy import select, text
 
 from app.db import Base, SessionLocal, UPLOAD_DIR, engine
-from app.models import AuthSession, Event, Incident, IncidentLink, User
+from app.models import (
+    AuthSession,
+    ContentReport,
+    Event,
+    Incident,
+    IncidentLink,
+    ModerationLog,
+    User,
+)
 from app.photos import process_photo
 from app.security import hash_password
 
@@ -294,16 +302,18 @@ def main():
             incidents.append(incident)
         session.flush()
 
+        note_events = []
         for index, note in NOTES:
-            session.add(
-                Event(
-                    incident_id=incidents[index].id,
-                    type="note",
-                    note=note,
-                    created_by=users[(index + 1) % len(users)].id,
-                    created_at=incidents[index].created_at + timedelta(hours=2),
-                )
+            event = Event(
+                incident_id=incidents[index].id,
+                type="note",
+                note=note,
+                created_by=users[(index + 1) % len(users)].id,
+                created_at=incidents[index].created_at + timedelta(hours=2),
             )
+            session.add(event)
+            note_events.append(event)
+        session.flush()
 
         for index, user_index, after_hours, title, text, url in ARTICLES:
             incident = incidents[index]
@@ -340,6 +350,78 @@ def main():
                 )
             )
 
+        reports = [
+            ContentReport(
+                reporter_id=users[1].id,
+                target_type="incident",
+                target_id=incidents[6].id,
+                reason="fake_or_irrelevant",
+                detail="This tree was cleared last week.",
+            ),
+            ContentReport(
+                reporter_id=users[2].id,
+                target_type="incident",
+                target_id=incidents[6].id,
+                reason="spam",
+            ),
+            ContentReport(
+                reporter_id=users[1].id,
+                target_type="incident",
+                target_id=incidents[21].id,
+                reason="other",
+                detail="Looks like a duplicate of another post.",
+            ),
+            ContentReport(
+                reporter_id=users[0].id,
+                target_type="event",
+                target_id=note_events[0].id,
+                reason="abuse",
+                detail="This note names a neighbour.",
+            ),
+        ]
+        session.add_all(reports)
+
+        hidden_incident = incidents[29]
+        hidden_incident.visibility = "hidden"
+        hidden_incident.hidden_reason = "fake_or_irrelevant"
+        hidden_incident.hidden_at = now - timedelta(hours=3)
+
+        hidden_note = Event(
+            incident_id=incidents[15].id,
+            type="note",
+            note="A removed note containing personal information",
+            created_by=users[2].id,
+            visibility="hidden",
+            hidden_reason="personal_info",
+            hidden_at=now - timedelta(hours=2),
+            created_at=now - timedelta(hours=2),
+        )
+        session.add(hidden_note)
+        session.flush()
+
+        session.add_all(
+            [
+                ModerationLog(
+                    action="hide",
+                    target_type="incident",
+                    target_id=hidden_incident.id,
+                    user_id=hidden_incident.created_by,
+                    reason="fake_or_irrelevant",
+                    note="Hidden for the demo.",
+                    created_at=hidden_incident.hidden_at,
+                ),
+                ModerationLog(
+                    action="hide",
+                    target_type="event",
+                    target_id=hidden_note.id,
+                    user_id=hidden_note.created_by,
+                    reason="personal_info",
+                    note="Hidden for the demo.",
+                    created_at=hidden_note.hidden_at,
+                ),
+            ]
+        )
+
         links = 0
         for group in CLUSTERS:
             for left, right in zip(group, group[1:]):
@@ -357,7 +439,8 @@ def main():
 
     print(
         f"Seeded {len(incidents)} incidents, {len(EVIDENCE)} evidence entries, "
-        f"{len(NOTES)} notes, {len(ARTICLES)} articles and {links} links."
+        f"{len(NOTES)} notes, {len(ARTICLES)} articles, {len(reports)} reports "
+        f"and {links} links."
     )
     print(
         "Demo logins: "

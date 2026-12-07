@@ -12,6 +12,9 @@ TEST_DATABASE_URL = os.environ["TEST_DATABASE_URL"]
 SENSITIVE_ENABLED = (
     os.environ.get("SENSITIVE_ENABLED", "false").strip().lower() == "true"
 )
+OWNER_HANDLE = os.environ.get("OWNER_HANDLE", "").strip()
+MODERATION_API_KEY = os.environ.get("MODERATION_API_KEY", "").strip()
+GRIEVANCE_CONTACT = os.environ.get("GRIEVANCE_CONTACT", "").strip()
 UPLOAD_DIR = Path(
     os.environ.get("UPLOAD_DIR", Path(__file__).resolve().parent.parent / "uploads")
 )
