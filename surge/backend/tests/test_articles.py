@@ -26,7 +26,7 @@ def test_article_requires_login(auth_client, post_incident):
     auth_client.cookies.clear()
 
     response = auth_client.post(
-        f"/incidents/{incident_id}/events", json=_article()
+        f"/api/incidents/{incident_id}/events", json=_article()
     )
     assert response.status_code == 401
 
@@ -35,7 +35,7 @@ def test_logged_in_user_can_post_an_article(auth_client, post_incident):
     incident_id = post_incident(auth_client).json()["id"]
 
     response = auth_client.post(
-        f"/incidents/{incident_id}/events",
+        f"/api/incidents/{incident_id}/events",
         json=_article(title="Clean-up begins", note="Volunteers cleared the drain."),
     )
     assert response.status_code == 201
@@ -51,7 +51,7 @@ def test_missing_title_gives_422(auth_client, post_incident):
     incident_id = post_incident(auth_client).json()["id"]
 
     response = auth_client.post(
-        f"/incidents/{incident_id}/events",
+        f"/api/incidents/{incident_id}/events",
         json={"type": "article", "note": "Some text"},
     )
     assert response.status_code == 422
@@ -61,7 +61,7 @@ def test_article_needs_text_or_link(auth_client, post_incident):
     incident_id = post_incident(auth_client).json()["id"]
 
     response = auth_client.post(
-        f"/incidents/{incident_id}/events", json=_article()
+        f"/api/incidents/{incident_id}/events", json=_article()
     )
     assert response.status_code == 422
 
@@ -76,7 +76,7 @@ def test_text_only_and_link_only_articles_work(
     incident_id = post_incident(auth_client).json()["id"]
 
     response = auth_client.post(
-        f"/incidents/{incident_id}/events", json=_article(**extra)
+        f"/api/incidents/{incident_id}/events", json=_article(**extra)
     )
     assert response.status_code == 201
     if "note" in extra:
@@ -99,7 +99,7 @@ def test_bad_links_give_422(auth_client, post_incident, url):
     incident_id = post_incident(auth_client).json()["id"]
 
     response = auth_client.post(
-        f"/incidents/{incident_id}/events", json=_article(url=url)
+        f"/api/incidents/{incident_id}/events", json=_article(url=url)
     )
     assert response.status_code == 422
 
@@ -116,7 +116,7 @@ def test_over_long_fields_give_422(auth_client, post_incident, extra):
     incident_id = post_incident(auth_client).json()["id"]
 
     response = auth_client.post(
-        f"/incidents/{incident_id}/events", json=_article(**extra)
+        f"/api/incidents/{incident_id}/events", json=_article(**extra)
     )
     assert response.status_code == 422
 
@@ -125,7 +125,7 @@ def test_control_characters_are_stripped(auth_client, post_incident):
     incident_id = post_incident(auth_client).json()["id"]
 
     response = auth_client.post(
-        f"/incidents/{incident_id}/events",
+        f"/api/incidents/{incident_id}/events",
         json=_article(title="Clean\x00 title", note="Body\x07 text\nsecond line"),
     )
     assert response.status_code == 201
@@ -137,7 +137,7 @@ def test_url_domain_drops_www(auth_client, post_incident):
     incident_id = post_incident(auth_client).json()["id"]
 
     response = auth_client.post(
-        f"/incidents/{incident_id}/events",
+        f"/api/incidents/{incident_id}/events",
         json=_article(url="https://www.example.com/story"),
     )
     assert response.status_code == 201
@@ -151,13 +151,13 @@ def test_eleventh_article_in_an_hour_gives_429(
 
     for number in range(10):
         response = auth_client.post(
-            f"/incidents/{incident_id}/events",
+            f"/api/incidents/{incident_id}/events",
             json=_article(title=f"Story {number}", note="Some text"),
         )
         assert response.status_code == 201
 
     response = auth_client.post(
-        f"/incidents/{incident_id}/events",
+        f"/api/incidents/{incident_id}/events",
         json=_article(title="Story 11", note="Some text"),
     )
     assert response.status_code == 429
@@ -170,7 +170,7 @@ def test_note_cannot_carry_a_title_or_link(auth_client, post_incident, extra):
     incident_id = post_incident(auth_client).json()["id"]
     body = {"type": "note", "note": "Just a note", **extra}
 
-    response = auth_client.post(f"/incidents/{incident_id}/events", json=body)
+    response = auth_client.post(f"/api/incidents/{incident_id}/events", json=body)
     assert response.status_code == 422
 
 
@@ -178,17 +178,17 @@ def test_article_count_in_list_and_detail(auth_client, post_incident):
     incident_id = post_incident(auth_client).json()["id"]
     for title in ("First story", "Second story"):
         response = auth_client.post(
-            f"/incidents/{incident_id}/events",
+            f"/api/incidents/{incident_id}/events",
             json=_article(title=title, note="Some text"),
         )
         assert response.status_code == 201
 
-    detail = auth_client.get(f"/incidents/{incident_id}").json()
+    detail = auth_client.get(f"/api/incidents/{incident_id}").json()
     assert detail["article_count"] == 2
 
     listed = next(
         item
-        for item in auth_client.get("/incidents").json()
+        for item in auth_client.get("/api/incidents").json()
         if item["id"] == incident_id
     )
     assert listed["article_count"] == 2
@@ -201,17 +201,17 @@ def test_old_article_does_not_make_a_candidate_but_a_note_does(
     note_incident = _old_incident(session, lat=13.0, lng=80.0)
 
     response = auth_client.post(
-        f"/incidents/{article_incident}/events", json=_article(note="Some text")
+        f"/api/incidents/{article_incident}/events", json=_article(note="Some text")
     )
     assert response.status_code == 201
     response = auth_client.post(
-        f"/incidents/{note_incident}/events",
+        f"/api/incidents/{note_incident}/events",
         json={"type": "note", "note": "Still here"},
     )
     assert response.status_code == 201
 
     candidates = auth_client.get(
-        "/incidents/candidates",
+        "/api/incidents/candidates",
         params={"category": "pothole", "lat": 13.0, "lng": 80.0},
     )
     assert candidates.status_code == 200

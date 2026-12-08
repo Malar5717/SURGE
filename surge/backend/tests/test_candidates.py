@@ -25,7 +25,7 @@ def _add_incident(session, category, lat, lng, days_ago=0):
 
 def _candidates(client, category, lat, lng, **extra):
     params = {"category": category, "lat": lat, "lng": lng, **extra}
-    return client.get("/incidents/candidates", params=params)
+    return client.get("/api/incidents/candidates", params=params)
 
 
 def test_identical_points_are_zero():

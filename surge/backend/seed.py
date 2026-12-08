@@ -1,13 +1,23 @@
 """Reset the main database and load sample incidents around Chennai."""
 
+import secrets
 import shutil
+import sys
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 
 from PIL import Image, ImageDraw
 from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 
-from app.db import Base, SessionLocal, UPLOAD_DIR, engine
+from app.db import (
+    Base,
+    DEMO_PASSWORD as SETTING_DEMO_PASSWORD,
+    STORAGE_BACKEND,
+    SessionLocal,
+    UPLOAD_DIR,
+    engine,
+)
 from app.models import (
     AuthSession,
     ContentReport,
@@ -21,7 +31,8 @@ from app.photos import process_photo
 from app.security import hash_password
 
 DEMO_USERS = ("asha", "ravi", "meena")
-DEMO_PASSWORD = "surge-demo-password"
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", None)
+PRODUCTION_FLAG = "--yes-this-is-production"
 
 AREAS = {
     "Anna Nagar": (13.0850, 80.2101),
@@ -196,25 +207,28 @@ def _placeholder(index: int) -> bytes:
 
 def _snapshot_accounts() -> tuple[list[dict], list[dict]]:
     """Return users and sessions as plain rows before the tables are rebuilt."""
-    with SessionLocal() as session:
-        users = [
-            dict(row)
-            for row in session.execute(
-                text(
-                    "SELECT id, handle, handle_lower, password_hash, "
-                    "is_banned, created_at FROM users"
-                )
-            ).mappings()
-        ]
-        sessions = [
-            {
-                "user_id": record.user_id,
-                "token_hash": record.token_hash,
-                "created_at": record.created_at,
-                "expires_at": record.expires_at,
-            }
-            for record in session.scalars(select(AuthSession))
-        ]
+    try:
+        with SessionLocal() as session:
+            users = [
+                dict(row)
+                for row in session.execute(
+                    text(
+                        "SELECT id, handle, handle_lower, password_hash, "
+                        "is_banned, created_at FROM users"
+                    )
+                ).mappings()
+            ]
+            sessions = [
+                {
+                    "user_id": record.user_id,
+                    "token_hash": record.token_hash,
+                    "created_at": record.created_at,
+                    "expires_at": record.expires_at,
+                }
+                for record in session.scalars(select(AuthSession))
+            ]
+    except SQLAlchemyError:
+        return [], []
     return users, sessions
 
 
@@ -246,12 +260,33 @@ def _restore_accounts(session, users, sessions) -> dict[str, User]:
     return {user.handle_lower: user for user in restored.values()}
 
 
+def database_is_local(host) -> bool:
+    """Return whether this database host is the owner's machine."""
+    return host in LOCAL_HOSTS
+
+
+def has_production_flag(args) -> bool:
+    """Return whether the owner explicitly allowed a hosted seed."""
+    return PRODUCTION_FLAG in args
+
+
 def main():
+    if not database_is_local(engine.url.host) and not has_production_flag(
+        sys.argv[1:]
+    ):
+        print(
+            "Refusing to seed a database that is not on localhost. "
+            f"Pass {PRODUCTION_FLAG} if this is the hosted database."
+        )
+        raise SystemExit(1)
+
+    demo_password = SETTING_DEMO_PASSWORD or secrets.token_urlsafe(12)
     saved_users, saved_sessions = _snapshot_accounts()
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
-    shutil.rmtree(UPLOAD_DIR, ignore_errors=True)
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    if STORAGE_BACKEND == "local":
+        shutil.rmtree(UPLOAD_DIR, ignore_errors=True)
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
     with SessionLocal() as session:
         restored = _restore_accounts(session, saved_users, saved_sessions)
@@ -262,10 +297,12 @@ def main():
                 user = User(
                     handle=handle,
                     handle_lower=handle,
-                    password_hash=hash_password(DEMO_PASSWORD),
+                    password_hash=hash_password(demo_password),
                 )
                 session.add(user)
                 session.flush()
+            else:
+                user.password_hash = hash_password(demo_password)
             demo_accounts.append(user)
 
         users = demo_accounts
@@ -277,7 +314,7 @@ def main():
             lat = base_lat + ((i % 5) - 2) * 0.00005
             lng = base_lng + ((i % 7) - 3) * 0.00005
             creator = users[i % len(users)]
-            photo = process_photo(_placeholder(i), UPLOAD_DIR)
+            photo = process_photo(_placeholder(i))
             created = now - timedelta(days=(i % 10) + 1, hours=(i * 7) % 24)
             incident = Incident(
                 category=category,
@@ -332,7 +369,7 @@ def main():
         for n, (index, kind, user_index, after_hours, note) in enumerate(EVIDENCE):
             incident = incidents[index]
             created = incident.created_at + timedelta(hours=after_hours)
-            photo = process_photo(_placeholder(100 + n), UPLOAD_DIR)
+            photo = process_photo(_placeholder(100 + n))
             session.add(
                 Event(
                     incident_id=incident.id,
@@ -445,7 +482,7 @@ def main():
     print(
         "Demo logins: "
         + ", ".join(DEMO_USERS)
-        + f" (password: {DEMO_PASSWORD})"
+        + f" (password: {demo_password})"
     )
 
 

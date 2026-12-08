@@ -67,7 +67,7 @@ def add_evidence(make_jpeg):
         if note is not None:
             data["note"] = note
         return client.post(
-            f"/incidents/{incident_id}/evidence",
+            f"/api/incidents/{incident_id}/evidence",
             data=data,
             files={"photo": ("photo.jpg", photo, "image/jpeg")},
         )
@@ -132,7 +132,7 @@ def test_a_flagged_note_gives_422(auth_client, post_incident, session, model):
     incident = post_incident(auth_client).json()
     model([flag("harassment")])
     response = auth_client.post(
-        f"/incidents/{incident['id']}/events",
+        f"/api/incidents/{incident['id']}/events",
         json={"type": "note", "note": "you are a fool"},
     )
     assert response.status_code == 422
@@ -147,7 +147,7 @@ def test_a_flagged_article_gives_422(auth_client, post_incident, session, model)
     incident = post_incident(auth_client).json()
     model([flag("hate")])
     response = auth_client.post(
-        f"/incidents/{incident['id']}/events",
+        f"/api/incidents/{incident['id']}/events",
         json={"type": "article", "title": "A bad title", "note": "Some text"},
     )
     assert response.status_code == 422

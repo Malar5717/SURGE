@@ -1,24 +1,27 @@
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import (
+    APIRouter,
     Depends,
     FastAPI,
     File,
     Form,
     HTTPException,
     Query,
+    Request,
     UploadFile,
 )
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import and_, delete, func, or_, select, text, true
 from sqlalchemy.orm import Session, aliased
 
-from . import models, moderation_check  # noqa: F401  (registers tables)
+from . import faces, models, moderation_check, storage  # noqa: F401  (registers tables)
 from .articles import ARTICLES_PER_HOUR, BODY_MAX, TITLE_MAX, URL_MAX
 from .auth import (
     current_user,
@@ -30,10 +33,10 @@ from .auth import (
 from .capture import validate_capture
 from .categories import CATEGORIES, CATEGORY_BY_SLUG
 from .db import (
+    DOCS_ENABLED,
     GRIEVANCE_CONTACT,
     Base,
     SENSITIVE_ENABLED,
-    UPLOAD_DIR,
     engine,
     get_session,
 )
@@ -72,12 +75,36 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    if faces.BLUR_FACES:
+        faces.load_detector()
     yield
 
 
 app = FastAPI(title="SURGE API", version="0.1.0", lifespan=lifespan)
-app.include_router(auth_router)
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+api = APIRouter(prefix="/api")
+app.include_router(auth_router, prefix="/api")
+DIST_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Add the standard security headers and hide docs when switched off."""
+    path = request.url.path
+    docs_path = (
+        path == "/redoc"
+        or path == "/openapi.json"
+        or path == "/docs"
+        or path.startswith("/docs/")
+    )
+    if not DOCS_ENABLED and docs_path:
+        response = JSONResponse(status_code=404, content={"detail": "Not Found"})
+    else:
+        response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Permissions-Policy"] = "camera=(self), geolocation=(self)"
+    return response
 
 
 class IncidentOut(BaseModel):
@@ -530,7 +557,7 @@ def _model_check(
     session: Session,
     user: User,
     texts: list[str | None],
-    image_path,
+    image_data: bytes | None,
     category: str,
 ) -> None:
     """Warn, pause or let the post through before it is saved."""
@@ -553,7 +580,7 @@ def _model_check(
         )
 
     try:
-        flagged = moderation_check.check_content(texts, image_path, category)
+        flagged = moderation_check.check_content(texts, image_data, category)
     except moderation_check.ModerationError:
         _log(
             session,
@@ -592,7 +619,7 @@ def _model_check(
     )
 
 
-@app.get("/health")
+@api.get("/health")
 def health(session: Session = Depends(get_session)):
     """Return ok after a successful database round trip."""
     session.execute(text("SELECT 1"))
@@ -603,7 +630,7 @@ def health(session: Session = Depends(get_session)):
     }
 
 
-@app.get("/categories", response_model=list[CategoryOut])
+@api.get("/categories", response_model=list[CategoryOut])
 def list_categories():
     """Return every category with its group and posting status."""
     return [
@@ -619,7 +646,7 @@ def list_categories():
     ]
 
 
-@app.post("/incidents", response_model=IncidentDetail, status_code=201)
+@api.post("/incidents", response_model=IncidentDetail, status_code=201)
 def create_incident(
     photo: UploadFile = File(...),
     category: str = Form(...),
@@ -658,7 +685,6 @@ def create_incident(
 
     capture = validate_capture(
         session,
-        UPLOAD_DIR,
         photo=photo,
         lat=lat,
         lng=lng,
@@ -670,7 +696,7 @@ def create_incident(
 
     link_ids = sorted(set(link_to))
     if len(link_ids) > MAX_LINKS:
-        remove_photos(UPLOAD_DIR, processed.photo_file, processed.thumb_file)
+        remove_photos(processed.photo_file, processed.thumb_file)
         raise HTTPException(
             status_code=422, detail=f"at most {MAX_LINKS} links are allowed"
         )
@@ -681,7 +707,7 @@ def create_incident(
         )
     }
     if any(other_id not in candidate_ids for other_id in link_ids):
-        remove_photos(UPLOAD_DIR, processed.photo_file, processed.thumb_file)
+        remove_photos(processed.photo_file, processed.thumb_file)
         raise HTTPException(
             status_code=422, detail="can only link to nearby suggested incidents"
         )
@@ -691,11 +717,11 @@ def create_incident(
             session,
             user,
             [description],
-            UPLOAD_DIR / processed.photo_file,
+            storage.get_storage().load(processed.photo_file),
             category,
         )
     except HTTPException:
-        remove_photos(UPLOAD_DIR, processed.photo_file, processed.thumb_file)
+        remove_photos(processed.photo_file, processed.thumb_file)
         raise
 
     incident = Incident(
@@ -727,13 +753,13 @@ def create_incident(
         session.commit()
     except Exception:
         session.rollback()
-        remove_photos(UPLOAD_DIR, processed.photo_file, processed.thumb_file)
+        remove_photos(processed.photo_file, processed.thumb_file)
         raise
     session.refresh(incident)
     return _detail(session, incident, user)
 
 
-@app.get("/incidents", response_model=list[IncidentListOut])
+@api.get("/incidents", response_model=list[IncidentListOut])
 def list_incidents(
     user: User | None = Depends(optional_user),
     session: Session = Depends(get_session),
@@ -789,7 +815,7 @@ def list_incidents(
     ]
 
 
-@app.get("/incidents/candidates", response_model=list[CandidateOut])
+@api.get("/incidents/candidates", response_model=list[CandidateOut])
 def incident_candidates(
     category: str,
     lat: Annotated[float, Query(ge=-90, le=90)],
@@ -816,7 +842,7 @@ def incident_candidates(
     ]
 
 
-@app.get("/incidents/{incident_id}", response_model=IncidentDetail)
+@api.get("/incidents/{incident_id}", response_model=IncidentDetail)
 def get_incident(
     incident_id: int,
     user: User | None = Depends(optional_user),
@@ -829,7 +855,7 @@ def get_incident(
     return _detail(session, incident, user)
 
 
-@app.post(
+@api.post(
     "/incidents/{incident_id}/events",
     response_model=EventOut,
     status_code=201,
@@ -941,7 +967,7 @@ def add_event(
     return _event_out(event, user)
 
 
-@app.post(
+@api.post(
     "/incidents/{incident_id}/evidence",
     response_model=EventOut,
     status_code=201,
@@ -1003,7 +1029,6 @@ def add_evidence(
 
     capture = validate_capture(
         session,
-        UPLOAD_DIR,
         photo=photo,
         lat=lat,
         lng=lng,
@@ -1016,7 +1041,7 @@ def add_evidence(
     distance = haversine_m(lat, lng, incident.lat, incident.lng)
     allowed = match_radius_m(incident.category, accuracy_m)
     if distance > allowed:
-        remove_photos(UPLOAD_DIR, *files)
+        remove_photos(*files)
         raise HTTPException(
             status_code=422,
             detail=(
@@ -1030,11 +1055,11 @@ def add_evidence(
             session,
             user,
             [note],
-            UPLOAD_DIR / capture.photo.photo_file,
+            storage.get_storage().load(capture.photo.photo_file),
             incident.category,
         )
     except HTTPException:
-        remove_photos(UPLOAD_DIR, *files)
+        remove_photos(*files)
         raise
 
     event = Event(
@@ -1055,13 +1080,13 @@ def add_evidence(
         session.commit()
     except Exception:
         session.rollback()
-        remove_photos(UPLOAD_DIR, *files)
+        remove_photos(*files)
         raise
     session.refresh(event)
     return _event_out(event, user)
 
 
-@app.post("/incidents/{incident_id}/links", response_model=LinkOut, status_code=201)
+@api.post("/incidents/{incident_id}/links", response_model=LinkOut, status_code=201)
 def create_link(
     incident_id: int,
     payload: LinkCreate,
@@ -1085,7 +1110,7 @@ def create_link(
     return link
 
 
-@app.delete("/incidents/{incident_id}/links/{other_id}", status_code=204)
+@api.delete("/incidents/{incident_id}/links/{other_id}", status_code=204)
 def delete_link(
     incident_id: int,
     other_id: int,
@@ -1103,7 +1128,7 @@ def delete_link(
     session.commit()
 
 
-@app.post("/reports", response_model=ReportOut, status_code=201)
+@api.post("/reports", response_model=ReportOut, status_code=201)
 def create_report(
     payload: ReportCreate,
     user: User = Depends(current_user),
@@ -1151,7 +1176,7 @@ def create_report(
     return report
 
 
-@app.get("/mod/reports", response_model=list[ReportQueueItem])
+@api.get("/mod/reports", response_model=list[ReportQueueItem])
 def mod_reports(
     status: str = "open",
     owner: User = Depends(require_owner),
@@ -1197,7 +1222,7 @@ def mod_reports(
     return items
 
 
-@app.post("/mod/hide")
+@api.post("/mod/hide")
 def mod_hide(
     payload: ModHideIn,
     owner: User = Depends(require_owner),
@@ -1237,7 +1262,7 @@ def mod_hide(
     }
 
 
-@app.post("/mod/restore")
+@api.post("/mod/restore")
 def mod_restore(
     payload: ModRestoreIn,
     owner: User = Depends(require_owner),
@@ -1278,7 +1303,7 @@ def mod_restore(
     }
 
 
-@app.post("/mod/reports/{report_id}/dismiss")
+@api.post("/mod/reports/{report_id}/dismiss")
 def mod_dismiss(
     report_id: int,
     payload: ModNoteIn,
@@ -1310,7 +1335,7 @@ def mod_dismiss(
     return {"id": report.id, "status": "dismissed"}
 
 
-@app.post("/mod/users/{handle}/ban")
+@api.post("/mod/users/{handle}/ban")
 def mod_ban(
     handle: str,
     payload: ModBanIn,
@@ -1344,7 +1369,7 @@ def mod_ban(
     return {"handle": user.handle, "is_banned": True}
 
 
-@app.post("/mod/users/{handle}/unban")
+@api.post("/mod/users/{handle}/unban")
 def mod_unban(
     handle: str,
     payload: ModBanIn,
@@ -1375,7 +1400,7 @@ def mod_unban(
     return {"handle": user.handle, "is_banned": False}
 
 
-@app.get("/mod/log", response_model=list[ModerationLogOut])
+@api.get("/mod/log", response_model=list[ModerationLogOut])
 def mod_log(
     owner: User = Depends(require_owner),
     session: Session = Depends(get_session),
@@ -1402,7 +1427,7 @@ def mod_log(
     ]
 
 
-@app.get("/photos/{name}")
+@api.get("/photos/{name}")
 def get_photo(
     name: str,
     user: User | None = Depends(optional_user),
@@ -1421,15 +1446,17 @@ def get_photo(
         event.visibility == "hidden" or event.incident.visibility == "hidden"
     ) and not owner:
         raise HTTPException(status_code=404, detail="photo not found")
-    path = UPLOAD_DIR / name
-    if not path.is_file():
+    data = storage.get_storage().load(name)
+    if data is None:
         raise HTTPException(status_code=404, detail="photo not found")
-    return FileResponse(
-        path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=300"}
+    return Response(
+        content=data,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=300"},
     )
 
 
-@app.get("/links", response_model=list[LinkCoordsOut])
+@api.get("/links", response_model=list[LinkCoordsOut])
 def list_links(
     user: User | None = Depends(optional_user),
     session: Session = Depends(get_session),
@@ -1485,3 +1512,39 @@ def list_links(
         )
         for link_a, link_b, alat, alng, blat, blng in session.execute(stmt)
     ]
+
+
+app.include_router(api)
+
+
+def _app_page(path: str):
+    """Serve a built file, or the app page for client-side routes."""
+    if path == "api" or path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="Not Found")
+    dist = DIST_DIR.resolve()
+    if path:
+        target = (dist / path).resolve()
+        if target.is_file() and dist in target.parents:
+            if target.name == "sw.js":
+                return FileResponse(
+                    target, headers={"Cache-Control": "no-cache"}
+                )
+            if target.name == "manifest.webmanifest":
+                return FileResponse(
+                    target, media_type="application/manifest+json"
+                )
+            return FileResponse(target)
+    index = dist / "index.html"
+    if index.is_file():
+        return FileResponse(index)
+    raise HTTPException(status_code=404, detail="app not built")
+
+
+@app.get("/", include_in_schema=False)
+def app_root():
+    return _app_page("")
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def app_fallback(path: str):
+    return _app_page(path)

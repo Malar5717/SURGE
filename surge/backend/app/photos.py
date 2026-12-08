@@ -7,6 +7,8 @@ from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from . import faces, storage as storage_module
+
 MAX_UPLOAD_MB = 5
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 MAX_LONG_SIDE = 1600
@@ -63,25 +65,43 @@ def hamming_distance(first: str, second: str) -> int:
     return (int(first, 16) ^ int(second, 16)).bit_count()
 
 
-def process_photo(data: bytes, upload_dir: Path) -> ProcessedPhoto:
-    """Re-encode a photo without metadata and write the full and thumb files."""
+def _store(target):
+    """Use the given store, a local folder, or the configured backend."""
+    if target is None:
+        return storage_module.get_storage()
+    if isinstance(target, Path):
+        return storage_module.LocalStorage(target)
+    return target
+
+
+def _jpeg_bytes(image: Image.Image) -> bytes:
+    buffer = BytesIO()
+    image.save(buffer, "JPEG", quality=JPEG_QUALITY)
+    return buffer.getvalue()
+
+
+def process_photo(data: bytes, target=None) -> ProcessedPhoto:
+    """Re-encode a photo without metadata and save the full and thumb images."""
     image = _load(data)
     image = ImageOps.exif_transpose(image).convert("RGB")
     image.thumbnail((MAX_LONG_SIDE, MAX_LONG_SIDE))
+    phash = dhash(image)
+    if faces.BLUR_FACES:
+        image = faces.blur_faces(image)
     thumb = image.copy()
     thumb.thumbnail((THUMB_LONG_SIDE, THUMB_LONG_SIDE))
-    phash = dhash(image)
 
-    upload_dir.mkdir(parents=True, exist_ok=True)
     name = uuid.uuid4().hex
     photo_file = f"{name}.jpg"
     thumb_file = f"{name}_t.jpg"
-    image.save(upload_dir / photo_file, "JPEG", quality=JPEG_QUALITY)
-    thumb.save(upload_dir / thumb_file, "JPEG", quality=JPEG_QUALITY)
+    store = _store(target)
+    store.save(photo_file, _jpeg_bytes(image))
+    store.save(thumb_file, _jpeg_bytes(thumb))
     return ProcessedPhoto(photo_file=photo_file, thumb_file=thumb_file, phash=phash)
 
 
-def remove_photos(upload_dir: Path, *names: str) -> None:
-    """Delete stored photo files, ignoring names that are gone."""
+def remove_photos(*names: str, target=None) -> None:
+    """Delete stored photos, ignoring names that are already gone."""
+    store = _store(target)
     for name in names:
-        (upload_dir / name).unlink(missing_ok=True)
+        store.delete(name)

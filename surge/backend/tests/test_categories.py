@@ -33,7 +33,7 @@ def test_old_slugs_keep_their_radii():
 
 
 def test_categories_endpoint_returns_every_category(client):
-    body = client.get("/categories").json()
+    body = client.get("/api/categories").json()
     assert len(body) == len(CATEGORIES)
 
     by_slug = {category["slug"]: category for category in body}
@@ -47,7 +47,7 @@ def test_categories_endpoint_returns_every_category(client):
 
 
 def test_sensitive_categories_are_listed_but_not_postable(client):
-    by_slug = {category["slug"]: category for category in client.get("/categories").json()}
+    by_slug = {category["slug"]: category for category in client.get("/api/categories").json()}
 
     assert by_slug["gambling"]["sensitive"] is True
     assert by_slug["gambling"]["postable"] is False
@@ -63,7 +63,7 @@ def test_sensitive_slug_cannot_be_posted(auth_client, post_incident, session):
 
 def test_candidates_reject_unknown_slug(client):
     response = client.get(
-        "/incidents/candidates",
+        "/api/incidents/candidates",
         params={"category": "banana", "lat": 13.0, "lng": 80.0},
     )
     assert response.status_code == 422

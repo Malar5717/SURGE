@@ -25,7 +25,7 @@ def test_valid_post_creates_incident_event_and_files(
 
     body = response.json()
     assert body["description"] == "deep pothole"
-    assert body["photo_url"].startswith("/photos/")
+    assert body["photo_url"].startswith("/api/photos/")
     assert body["thumb_url"].endswith("_t.jpg")
     assert [event["type"] for event in body["events"]] == ["reported"]
 
@@ -110,7 +110,7 @@ def test_link_to_a_valid_candidate_creates_the_link(
     assert response.status_code == 201
     assert response.json()["linked_incident_ids"] == [first["id"]]
 
-    links = auth_client.get("/links").json()
+    links = auth_client.get("/api/links").json()
     assert len(links) == 1
     assert {links[0]["incident_a"], links[0]["incident_b"]} == {
         first["id"],

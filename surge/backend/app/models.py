@@ -143,12 +143,12 @@ class Incident(Base):
     @property
     def photo_url(self) -> str | None:
         event = self._reported_event
-        return f"/photos/{event.photo_file}" if event and event.photo_file else None
+        return f"/api/photos/{event.photo_file}" if event and event.photo_file else None
 
     @property
     def thumb_url(self) -> str | None:
         event = self._reported_event
-        return f"/photos/{event.thumb_file}" if event and event.thumb_file else None
+        return f"/api/photos/{event.thumb_file}" if event and event.thumb_file else None
 
     __table_args__ = (
         CheckConstraint("lat BETWEEN -90 AND 90", name="ck_incidents_lat"),
@@ -206,11 +206,11 @@ class Event(Base):
 
     @property
     def photo_url(self) -> str | None:
-        return f"/photos/{self.photo_file}" if self.photo_file else None
+        return f"/api/photos/{self.photo_file}" if self.photo_file else None
 
     @property
     def thumb_url(self) -> str | None:
-        return f"/photos/{self.thumb_file}" if self.thumb_file else None
+        return f"/api/photos/{self.thumb_file}" if self.thumb_file else None
 
     __table_args__ = (
         CheckConstraint(_TYPE_IN, name="ck_events_type"),

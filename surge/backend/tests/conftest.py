@@ -48,8 +48,10 @@ def clean_tables():
 def uploads(tmp_path, monkeypatch):
     """Point photo storage at a fresh folder for each test."""
     folder = tmp_path / "uploads"
-    monkeypatch.setattr("app.main.UPLOAD_DIR", folder)
+    monkeypatch.setattr("app.storage.UPLOAD_DIR", folder)
+    monkeypatch.setattr("app.storage._storage", None)
     yield folder
+    monkeypatch.setattr("app.storage._storage", None)
 
 
 @pytest.fixture
@@ -63,7 +65,7 @@ def client():
 def auth_client(client):
     """A client already logged in as the default test user."""
     response = client.post(
-        "/auth/signup", json={"handle": "tester", "password": "password123"}
+        "/api/auth/signup", json={"handle": "tester", "password": "password123"}
     )
     assert response.status_code == 201
     return client
@@ -74,7 +76,7 @@ def owner_client():
     """A separate client already logged in as the configured owner handle."""
     with TestClient(app) as test_client:
         response = test_client.post(
-            "/auth/signup", json={"handle": "owner", "password": "password123"}
+            "/api/auth/signup", json={"handle": "owner", "password": "password123"}
         )
         assert response.status_code == 201
         yield test_client
@@ -135,7 +137,7 @@ def post_incident(make_jpeg):
             photo = make_jpeg(seed=counter[0])
             counter[0] += 1
         files = {"photo": (filename, photo, "image/jpeg")}
-        return client.post("/incidents", data=data, files=files)
+        return client.post("/api/incidents", data=data, files=files)
 
     return post
 

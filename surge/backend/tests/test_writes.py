@@ -5,14 +5,14 @@ from app.models import Event, Incident, IncidentLink, User
 
 def _login(client, handle, password="password123"):
     response = client.post(
-        "/auth/login", json={"handle": handle, "password": password}
+        "/api/auth/login", json={"handle": handle, "password": password}
     )
     assert response.status_code == 200
 
 
 def _signup(client, handle, password="password123"):
     response = client.post(
-        "/auth/signup", json={"handle": handle, "password": password}
+        "/api/auth/signup", json={"handle": handle, "password": password}
     )
     assert response.status_code == 201
 
@@ -25,24 +25,24 @@ def test_each_write_endpoint_needs_a_login(client, post_incident):
     assert post_incident(client).status_code == 401
     assert (
         client.post(
-            "/incidents/1/events", json={"type": "note", "note": "x"}
+            "/api/incidents/1/events", json={"type": "note", "note": "x"}
         ).status_code
         == 401
     )
-    assert client.post("/incidents/1/links", json={"other_id": 2}).status_code == 401
-    assert client.delete("/incidents/1/links/2").status_code == 401
+    assert client.post("/api/incidents/1/links", json={"other_id": 2}).status_code == 401
+    assert client.delete("/api/incidents/1/links/2").status_code == 401
 
 
 def test_reads_still_work_logged_out(auth_client, post_incident):
     incident = _new_incident(auth_client, post_incident).json()
     auth_client.cookies.clear()
 
-    assert auth_client.get("/incidents").status_code == 200
-    assert auth_client.get(f"/incidents/{incident['id']}").status_code == 200
-    assert auth_client.get("/links").status_code == 200
+    assert auth_client.get("/api/incidents").status_code == 200
+    assert auth_client.get(f"/api/incidents/{incident['id']}").status_code == 200
+    assert auth_client.get("/api/links").status_code == 200
     assert (
         auth_client.get(
-            "/incidents/candidates",
+            "/api/incidents/candidates",
             params={"category": "pothole", "lat": 13.0, "lng": 80.0},
         ).status_code
         == 200
@@ -57,11 +57,11 @@ def test_created_rows_carry_the_logged_in_user(
     other = _new_incident(auth_client, post_incident).json()
 
     note = auth_client.post(
-        f"/incidents/{incident['id']}/events",
+        f"/api/incidents/{incident['id']}/events",
         json={"type": "note", "note": "still here"},
     ).json()
     link = auth_client.post(
-        f"/incidents/{incident['id']}/links", json={"other_id": other["id"]}
+        f"/api/incidents/{incident['id']}/links", json={"other_id": other["id"]}
     ).json()
 
     stored_incident = session.get(Incident, incident["id"])
@@ -92,7 +92,7 @@ def test_responses_show_the_handle_and_never_the_user_id(
     assert all("created_by" not in event for event in incident["events"])
 
     note = auth_client.post(
-        f"/incidents/{incident['id']}/events",
+        f"/api/incidents/{incident['id']}/events",
         json={"type": "note", "note": "hello"},
     ).json()
     assert note["created_by_handle"] == "tester"
@@ -100,12 +100,12 @@ def test_responses_show_the_handle_and_never_the_user_id(
 
     other = _new_incident(auth_client, post_incident, category="garbage").json()
     link = auth_client.post(
-        f"/incidents/{incident['id']}/links", json={"other_id": other["id"]}
+        f"/api/incidents/{incident['id']}/links", json={"other_id": other["id"]}
     ).json()
     assert link["created_by_handle"] == "tester"
     assert "created_by" not in link
 
-    detail = auth_client.get(f"/incidents/{incident['id']}").json()
+    detail = auth_client.get(f"/api/incidents/{incident['id']}").json()
     assert detail["created_by_handle"] == "tester"
     assert "created_by" not in detail
 
@@ -115,26 +115,26 @@ def test_only_the_link_creator_can_delete_it(client, post_incident):
     incident = _new_incident(client, post_incident).json()
     other = _new_incident(client, post_incident).json()
     link = client.post(
-        f"/incidents/{incident['id']}/links", json={"other_id": other["id"]}
+        f"/api/incidents/{incident['id']}/links", json={"other_id": other["id"]}
     ).json()
 
-    client.post("/auth/logout")
+    client.post("/api/auth/logout")
     _signup(client, "ravi")
 
     assert (
         client.delete(
-            f"/incidents/{incident['id']}/links/{other['id']}"
+            f"/api/incidents/{incident['id']}/links/{other['id']}"
         ).status_code
         == 403
     )
 
-    client.post("/auth/logout")
+    client.post("/api/auth/logout")
     _login(client, "asha")
     assert (
         client.delete(
-            f"/incidents/{incident['id']}/links/{other['id']}"
+            f"/api/incidents/{incident['id']}/links/{other['id']}"
         ).status_code
         == 204
     )
-    assert client.get("/links").json() == []
+    assert client.get("/api/links").json() == []
     assert link["incident_a"] != link["incident_b"]

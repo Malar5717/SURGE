@@ -30,7 +30,7 @@ def _add(session, incident_id, kind, created_by, minutes_ago):
 
 
 def _detail(client, incident_id):
-    response = client.get(f"/incidents/{incident_id}")
+    response = client.get(f"/api/incidents/{incident_id}")
     assert response.status_code == 200
     return response.json()
 
@@ -143,7 +143,7 @@ def test_incident_list_reports_evidence_count(auth_client, post_incident, sessio
     _add(session, covered, "fixed", tester.id, 10)
     session.commit()
 
-    listed = {item["id"]: item for item in auth_client.get("/incidents").json()}
+    listed = {item["id"]: item for item in auth_client.get("/api/incidents").json()}
     assert listed[covered]["evidence_count"] == 2
     assert listed[plain]["evidence_count"] == 0
 

@@ -32,12 +32,12 @@ def test_note_is_appended_oldest_first(auth_client, post_incident):
     incident = post_incident(auth_client, category="garbage").json()
 
     note = auth_client.post(
-        f"/incidents/{incident['id']}/events",
+        f"/api/incidents/{incident['id']}/events",
         json={"type": "note", "note": "still here"},
     )
     assert note.status_code == 201
 
-    detail = auth_client.get(f"/incidents/{incident['id']}").json()
+    detail = auth_client.get(f"/api/incidents/{incident['id']}").json()
     assert [e["type"] for e in detail["events"]] == ["reported", "note"]
     assert detail["events"][1]["note"] == "still here"
 
@@ -46,7 +46,7 @@ def test_reported_event_cannot_be_added(auth_client, post_incident):
     incident = post_incident(auth_client).json()
 
     response = auth_client.post(
-        f"/incidents/{incident['id']}/events",
+        f"/api/incidents/{incident['id']}/events",
         json={"type": "reported", "note": "x"},
     )
     assert response.status_code == 422
@@ -65,10 +65,10 @@ def test_out_of_range_coordinates_give_422(auth_client, post_incident, lat, lng)
 
 
 def test_missing_incident_gives_404(auth_client):
-    assert auth_client.get("/incidents/999999").status_code == 404
+    assert auth_client.get("/api/incidents/999999").status_code == 404
     assert (
         auth_client.post(
-            "/incidents/999999/events", json={"type": "note", "note": "x"}
+            "/api/incidents/999999/events", json={"type": "note", "note": "x"}
         ).status_code
         == 404
     )
@@ -79,7 +79,7 @@ def test_bounding_box_filter(auth_client, post_incident):
     post_incident(auth_client, category="garbage", lat=13.25, lng=80.30)
 
     response = auth_client.get(
-        "/incidents",
+        "/api/incidents",
         params={
             "min_lat": 12.95,
             "max_lat": 13.05,

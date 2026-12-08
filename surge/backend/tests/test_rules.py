@@ -23,7 +23,7 @@ def add_evidence(make_jpeg):
         if note is not None:
             data["note"] = note
         return client.post(
-            f"/incidents/{incident_id}/evidence",
+            f"/api/incidents/{incident_id}/evidence",
             data=data,
             files={"photo": ("photo.jpg", photo, "image/jpeg")},
         )
@@ -57,7 +57,7 @@ def test_a_phone_number_in_a_description_gives_422(
 def test_a_phone_number_in_a_note_gives_422(auth_client, post_incident):
     incident = post_incident(auth_client).json()
     response = auth_client.post(
-        f"/incidents/{incident['id']}/events",
+        f"/api/incidents/{incident['id']}/events",
         json={"type": "note", "note": "call 98765 43210"},
     )
     assert response.status_code == 422
@@ -71,7 +71,7 @@ def test_a_phone_number_in_an_article_gives_422(auth_client, post_incident):
         {"type": "article", "title": "Update", "note": "Call 9876543210"},
     ):
         response = auth_client.post(
-            f"/incidents/{incident['id']}/events", json=body
+            f"/api/incidents/{incident['id']}/events", json=body
         )
         assert response.status_code == 422
         assert "phone number" in response.json()["detail"]
@@ -121,7 +121,7 @@ def test_ordinary_numbers_in_a_complaint_pass(auth_client, post_incident):
 def test_an_article_link_is_not_scanned(auth_client, post_incident):
     incident = post_incident(auth_client).json()
     response = auth_client.post(
-        f"/incidents/{incident['id']}/events",
+        f"/api/incidents/{incident['id']}/events",
         json={
             "type": "article",
             "title": "Road update",
@@ -137,14 +137,14 @@ def test_an_article_link_is_not_scanned(auth_client, post_incident):
 )
 def test_reserved_or_leet_handles_are_rejected(client, handle):
     response = client.post(
-        "/auth/signup", json={"handle": handle, "password": "password123"}
+        "/api/auth/signup", json={"handle": handle, "password": "password123"}
     )
     assert response.status_code == 422
 
 
 def test_a_clean_handle_is_accepted(client):
     response = client.post(
-        "/auth/signup",
+        "/api/auth/signup",
         json={"handle": "pothole_watch", "password": "password123"},
     )
     assert response.status_code == 201
@@ -161,7 +161,7 @@ def test_existing_users_with_old_handles_can_still_log_in(client, session):
     session.commit()
 
     response = client.post(
-        "/auth/login", json={"handle": "admin", "password": "password123"}
+        "/api/auth/login", json={"handle": "admin", "password": "password123"}
     )
     assert response.status_code == 200
-    assert client.get("/auth/me").json()["handle"] == "admin"
+    assert client.get("/api/auth/me").json()["handle"] == "admin"

@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .db import GRIEVANCE_CONTACT, OWNER_HANDLE, get_session
+from .db import GRIEVANCE_CONTACT, OWNER_HANDLE, TRUST_PROXY_HEADERS, get_session
 from .models import AuthEvent, AuthSession, User
 from .rules import handle_is_allowed
 from .security import hash_password, hash_token, new_token, verify_password
@@ -44,6 +44,13 @@ def _cookie_secure() -> bool:
 
 
 def _client_ip(request: Request) -> str:
+    """Return the visitor address, or the proxy's when forwarding is trusted."""
+    if TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("cf-connecting-ip")
+        if not forwarded:
+            forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 

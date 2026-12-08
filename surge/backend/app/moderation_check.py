@@ -1,7 +1,6 @@
 """Call the hosted moderation endpoint for text and one photo."""
 
 import base64
-from pathlib import Path
 
 import httpx
 
@@ -38,7 +37,7 @@ def plain_words(categories: list[str]) -> list[str]:
 
 def check_content(
     texts: list[str | None],
-    image_path: Path | None,
+    image_data: bytes | None,
     category: str,
 ) -> list[str]:
     """Return the flagged category names, or an empty list when clean."""
@@ -49,9 +48,9 @@ def check_content(
     if text:
         text_index = len(inputs)
         inputs.append({"type": "text", "text": text})
-    if image_path is not None and image_path.is_file():
+    if image_data:
         image_index = len(inputs)
-        encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
+        encoded = base64.b64encode(image_data).decode("ascii")
         inputs.append(
             {
                 "type": "image_url",

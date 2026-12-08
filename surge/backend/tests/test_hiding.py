@@ -27,18 +27,18 @@ def test_hidden_incident_is_missing_from_reads(
     incident = post_incident(auth_client, lat=13.0, lng=80.0).json()
     _hide_incident(session, incident["id"])
 
-    listed = auth_client.get("/incidents").json()
+    listed = auth_client.get("/api/incidents").json()
     assert incident["id"] not in [row["id"] for row in listed]
 
     candidates = auth_client.get(
-        "/incidents/candidates",
+        "/api/incidents/candidates",
         params={"category": "pothole", "lat": 13.0, "lng": 80.0},
     ).json()
     assert incident["id"] not in [row["id"] for row in candidates]
 
-    assert auth_client.get(f"/incidents/{incident['id']}").status_code == 404
+    assert auth_client.get(f"/api/incidents/{incident['id']}").status_code == 404
 
-    owner_view = owner_client.get(f"/incidents/{incident['id']}")
+    owner_view = owner_client.get(f"/api/incidents/{incident['id']}")
     assert owner_view.status_code == 200
     assert owner_view.json()["visibility"] == "hidden"
     assert owner_view.json()["hidden_reason"] == "spam"
@@ -50,21 +50,21 @@ def test_hidden_linked_incident_leaves_links_and_groups(
     first = post_incident(auth_client, lat=13.0, lng=80.0).json()
     second = post_incident(auth_client, lat=13.0, lng=80.0).json()
     link = auth_client.post(
-        f"/incidents/{first['id']}/links", json={"other_id": second["id"]}
+        f"/api/incidents/{first['id']}/links", json={"other_id": second["id"]}
     )
     assert link.status_code == 201
 
     _hide_incident(session, second["id"])
 
-    assert auth_client.get("/links").json() == []
-    public_detail = auth_client.get(f"/incidents/{first['id']}").json()
+    assert auth_client.get("/api/links").json() == []
+    public_detail = auth_client.get(f"/api/incidents/{first['id']}").json()
     assert public_detail["linked_incident_ids"] == []
     assert public_detail["group_size"] == 1
 
-    owner_detail = owner_client.get(f"/incidents/{first['id']}").json()
+    owner_detail = owner_client.get(f"/api/incidents/{first['id']}").json()
     assert owner_detail["linked_incident_ids"] == [second["id"]]
     assert owner_detail["group_size"] == 2
-    assert len(owner_client.get("/links").json()) == 1
+    assert len(owner_client.get("/api/links").json()) == 1
 
 
 def test_hidden_event_shows_a_placeholder_without_content(
@@ -76,7 +76,7 @@ def test_hidden_event_shows_a_placeholder_without_content(
 
     public_event = next(
         event
-        for event in auth_client.get(f"/incidents/{incident['id']}").json()["events"]
+        for event in auth_client.get(f"/api/incidents/{incident['id']}").json()["events"]
         if event["id"] == reported["id"]
     )
     assert public_event["visibility"] == "hidden"
@@ -88,7 +88,7 @@ def test_hidden_event_shows_a_placeholder_without_content(
 
     owner_event = next(
         event
-        for event in owner_client.get(f"/incidents/{incident['id']}").json()["events"]
+        for event in owner_client.get(f"/api/incidents/{incident['id']}").json()["events"]
         if event["id"] == reported["id"]
     )
     assert owner_event["visibility"] == "hidden"
@@ -131,7 +131,7 @@ def test_counts_and_summaries_skip_hidden_events(
     for event_id in hidden_ids:
         _hide_event(session, event_id)
 
-    detail = auth_client.get(f"/incidents/{incident['id']}").json()
+    detail = auth_client.get(f"/api/incidents/{incident['id']}").json()
     assert detail["evidence"]["counts"]["still_there"] == 0
     assert detail["evidence"]["counts"]["reported"] == 1
     assert detail["evidence"]["distinct_contributors"] == 1
@@ -139,7 +139,7 @@ def test_counts_and_summaries_skip_hidden_events(
 
     listed = next(
         row
-        for row in auth_client.get("/incidents").json()
+        for row in auth_client.get("/api/incidents").json()
         if row["id"] == incident["id"]
     )
     assert listed["evidence_count"] == 0

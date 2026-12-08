@@ -48,6 +48,16 @@ export default function Rules() {
           them if legally ordered. Text and photos you post may be checked by an
           automated moderation service.
         </p>
+        <p>
+          Photos are stored with Cloudflare, and the database is hosted with
+          Neon. Faces in new photos are blurred automatically on a best-effort
+          basis; small, side-on, masked or far-away faces can be missed. Photos
+          taken in public can still show people.
+        </p>
+        <p>
+          On an iPhone, tap Share, then <strong>Add to Home Screen</strong> to
+          install the app.
+        </p>
       </section>
 
       <section className="rules-section">

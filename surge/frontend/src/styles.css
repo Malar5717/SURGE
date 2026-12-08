@@ -781,6 +781,16 @@ body,
   color: #111111;
 }
 
+.site-footer button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #0f766e;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .rules-page {
   box-sizing: border-box;
   min-height: 100%;

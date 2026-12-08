@@ -45,7 +45,7 @@ def add_evidence(make_jpeg):
         if note is not None:
             data["note"] = note
         return client.post(
-            f"/incidents/{incident_id}/evidence",
+            f"/api/incidents/{incident_id}/evidence",
             data=data,
             files={"photo": ("photo.jpg", photo, "image/jpeg")},
         )
@@ -87,14 +87,14 @@ def test_valid_evidence_creates_event_with_photo_and_reading(
     body = response.json()
     assert body["type"] == kind
     assert body["note"] == "still bad"
-    assert body["photo_url"].startswith("/photos/")
+    assert body["photo_url"].startswith("/api/photos/")
     assert body["thumb_url"].endswith("_t.jpg")
     assert body["distance_m"] == float(
         round(haversine_m(lat, lng, 13.0, 80.0) / 5) * 5
     )
     assert "lat" not in body and "lng" not in body
 
-    detail = auth_client.get(f"/incidents/{incident_id}").json()
+    detail = auth_client.get(f"/api/incidents/{incident_id}").json()
     listed = next(event for event in detail["events"] if event["id"] == body["id"])
     assert listed["distance_m"] == body["distance_m"]
 
@@ -217,7 +217,7 @@ def test_events_endpoint_rejects_non_note_types(
     incident_id = post_incident(auth_client).json()["id"]
 
     response = auth_client.post(
-        f"/incidents/{incident_id}/events",
+        f"/api/incidents/{incident_id}/events",
         json={"type": event_type, "note": "text"},
     )
     assert response.status_code == 422

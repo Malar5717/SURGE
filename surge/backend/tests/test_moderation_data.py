@@ -81,14 +81,14 @@ def test_log_action_check_rejects_a_bad_value(session):
 
 def test_me_says_owner_for_the_owner_handle_in_any_case(client):
     response = client.post(
-        "/auth/signup", json={"handle": "Owner", "password": "password123"}
+        "/api/auth/signup", json={"handle": "Owner", "password": "password123"}
     )
     assert response.status_code == 201
-    assert client.get("/auth/me").json() == {"handle": "Owner", "is_owner": True}
+    assert client.get("/api/auth/me").json() == {"handle": "Owner", "is_owner": True}
 
 
 def test_me_says_not_owner_for_other_users(auth_client):
-    assert auth_client.get("/auth/me").json() == {
+    assert auth_client.get("/api/auth/me").json() == {
         "handle": "tester",
         "is_owner": False,
     }

@@ -7,7 +7,7 @@ from app.models import AuthEvent
 
 def _signup(client, handle, password="password123"):
     return client.post(
-        "/auth/signup", json={"handle": handle, "password": password}
+        "/api/auth/signup", json={"handle": handle, "password": password}
     )
 
 
@@ -19,16 +19,16 @@ def test_sixth_signup_per_ip_gives_429(client):
 
 def test_sixth_failed_login_for_handle_gives_429(client):
     assert _signup(client, "asha").status_code == 201
-    client.post("/auth/logout")
+    client.post("/api/auth/logout")
 
     for _ in range(5):
         response = client.post(
-            "/auth/login", json={"handle": "asha", "password": "wrongpassword"}
+            "/api/auth/login", json={"handle": "asha", "password": "wrongpassword"}
         )
         assert response.status_code == 401
 
     response = client.post(
-        "/auth/login", json={"handle": "ASHA", "password": "password123"}
+        "/api/auth/login", json={"handle": "ASHA", "password": "password123"}
     )
     assert response.status_code == 429
 
@@ -36,12 +36,12 @@ def test_sixth_failed_login_for_handle_gives_429(client):
 def test_twenty_first_failed_login_per_ip_gives_429(client):
     for i in range(20):
         response = client.post(
-            "/auth/login", json={"handle": f"ghost{i}", "password": "wrongpassword"}
+            "/api/auth/login", json={"handle": f"ghost{i}", "password": "wrongpassword"}
         )
         assert response.status_code == 401
 
     response = client.post(
-        "/auth/login", json={"handle": "ghost20", "password": "wrongpassword"}
+        "/api/auth/login", json={"handle": "ghost20", "password": "wrongpassword"}
     )
     assert response.status_code == 429
 
@@ -76,10 +76,10 @@ def test_old_failed_logins_do_not_count(client, session):
     session.commit()
 
     assert _signup(client, "asha").status_code == 201
-    client.post("/auth/logout")
+    client.post("/api/auth/logout")
 
     response = client.post(
-        "/auth/login", json={"handle": "asha", "password": "password123"}
+        "/api/auth/login", json={"handle": "asha", "password": "password123"}
     )
     assert response.status_code == 200
 
@@ -88,14 +88,14 @@ def test_each_action_writes_the_right_event(client, session):
     assert _signup(client, "asha").status_code == 201
     assert (
         client.post(
-            "/auth/login", json={"handle": "asha", "password": "wrongpassword"}
+            "/api/auth/login", json={"handle": "asha", "password": "wrongpassword"}
         ).status_code
         == 401
     )
-    assert client.post("/auth/logout").status_code == 204
+    assert client.post("/api/auth/logout").status_code == 204
     assert (
         client.post(
-            "/auth/login", json={"handle": "asha", "password": "password123"}
+            "/api/auth/login", json={"handle": "asha", "password": "password123"}
         ).status_code
         == 200
     )

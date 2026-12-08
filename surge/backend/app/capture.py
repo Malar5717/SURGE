@@ -8,6 +8,7 @@ from fastapi import HTTPException, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .faces import FaceDetectionError
 from .models import Event
 from .photos import (
     DUP_HAMMING_MAX,
@@ -54,7 +55,7 @@ def _taken_at(captured_at: str, now: datetime) -> datetime:
     return taken_at
 
 
-def _processed_photo(photo: UploadFile, upload_dir: Path) -> ProcessedPhoto:
+def _processed_photo(photo: UploadFile, store) -> ProcessedPhoto:
     """Read, size-check and process the uploaded photo."""
     data = photo.file.read()
     if not data:
@@ -64,7 +65,7 @@ def _processed_photo(photo: UploadFile, upload_dir: Path) -> ProcessedPhoto:
             status_code=413, detail=f"photo is larger than {MAX_UPLOAD_MB} MB"
         )
     try:
-        return process_photo(data, upload_dir)
+        return process_photo(data, store)
     except PhotoTooLarge:
         raise HTTPException(
             status_code=413, detail=f"photo is larger than {MAX_UPLOAD_MB} MB"
@@ -73,10 +74,15 @@ def _processed_photo(photo: UploadFile, upload_dir: Path) -> ProcessedPhoto:
         raise HTTPException(
             status_code=422, detail="photo must be a JPEG or PNG image"
         )
+    except FaceDetectionError:
+        raise HTTPException(
+            status_code=503,
+            detail="photo could not be checked for faces; please try again",
+        )
 
 
 def _reject_duplicate(
-    session: Session, upload_dir: Path, processed: ProcessedPhoto, now: datetime
+    session: Session, store, processed: ProcessedPhoto, now: datetime
 ) -> None:
     """Reject a photo that a recent event already used."""
     cutoff = now - timedelta(days=DUP_WINDOW_DAYS)
@@ -86,7 +92,9 @@ def _reject_duplicate(
         )
     ):
         if hamming_distance(existing_hash, processed.phash) <= DUP_HAMMING_MAX:
-            remove_photos(upload_dir, processed.photo_file, processed.thumb_file)
+            remove_photos(
+                processed.photo_file, processed.thumb_file, target=store
+            )
             raise HTTPException(
                 status_code=409,
                 detail={"existing_incident_id": existing_id},
@@ -95,7 +103,7 @@ def _reject_duplicate(
 
 def validate_capture(
     session: Session,
-    upload_dir: Path,
+    upload_dir: Path | None = None,
     *,
     photo: UploadFile,
     lat: float,

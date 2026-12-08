@@ -11,7 +11,7 @@ def reporter_client():
     """A separate client logged in as another ordinary user."""
     with TestClient(app) as client:
         response = client.post(
-            "/auth/signup", json={"handle": "reporter", "password": "password123"}
+            "/api/auth/signup", json={"handle": "reporter", "password": "password123"}
         )
         assert response.status_code == 201
         yield client
@@ -25,7 +25,7 @@ def _incident_id(session, handle="tester"):
 def _report(client, target_type, target_id, **extra):
     body = {"target_type": target_type, "target_id": target_id, "reason": "spam"}
     body.update(extra)
-    return client.post("/reports", json=body)
+    return client.post("/api/reports", json=body)
 
 
 def test_a_report_is_stored(auth_client, reporter_client, post_incident, session):
@@ -62,7 +62,7 @@ def test_reporting_hidden_content_gives_409(
 ):
     incident = post_incident(auth_client).json()
     hide = owner_client.post(
-        "/mod/hide",
+        "/api/mod/hide",
         json={
             "target_type": "incident",
             "target_id": incident["id"],
@@ -106,21 +106,21 @@ def test_mod_endpoints_reject_normal_users_and_logged_out_clients(
     auth_client,
 ):
     calls = [
-        ("get", "/mod/reports", None),
+        ("get", "/api/mod/reports", None),
         (
             "post",
-            "/mod/hide",
+            "/api/mod/hide",
             {"target_type": "incident", "target_id": 1, "reason": "spam"},
         ),
         (
             "post",
-            "/mod/restore",
+            "/api/mod/restore",
             {"target_type": "incident", "target_id": 1},
         ),
-        ("post", "/mod/reports/1/dismiss", {"note": None}),
-        ("post", "/mod/users/tester/ban", {"reason": "spam"}),
-        ("post", "/mod/users/tester/unban", {"reason": "spam"}),
-        ("get", "/mod/log", None),
+        ("post", "/api/mod/reports/1/dismiss", {"note": None}),
+        ("post", "/api/mod/users/tester/ban", {"reason": "spam"}),
+        ("post", "/api/mod/users/tester/unban", {"reason": "spam"}),
+        ("get", "/api/mod/log", None),
     ]
     with TestClient(app) as anonymous:
         for method, path, body in calls:
@@ -139,12 +139,12 @@ def test_owner_queue_shows_preview_counts_and_reporters(
     _report(reporter_client, "incident", incident["id"])
     with TestClient(app) as watcher:
         signup = watcher.post(
-            "/auth/signup", json={"handle": "watcher", "password": "password123"}
+            "/api/auth/signup", json={"handle": "watcher", "password": "password123"}
         )
         assert signup.status_code == 201
         assert _report(watcher, "incident", incident["id"]).status_code == 201
 
-    queue = owner_client.get("/mod/reports").json()
+    queue = owner_client.get("/api/mod/reports").json()
     entry = next(
         item
         for item in queue
@@ -166,7 +166,7 @@ def test_hide_and_restore_settle_open_reports(
     _report(reporter_client, "incident", incident["id"])
 
     hidden = owner_client.post(
-        "/mod/hide",
+        "/api/mod/hide",
         json={
             "target_type": "incident",
             "target_id": incident["id"],
@@ -175,22 +175,22 @@ def test_hide_and_restore_settle_open_reports(
         },
     )
     assert hidden.status_code == 200
-    assert auth_client.get(f"/incidents/{incident['id']}").status_code == 404
+    assert auth_client.get(f"/api/incidents/{incident['id']}").status_code == 404
     session.expire_all()
     report = session.scalar(select(ContentReport))
     assert report.status == "actioned"
     assert report.handled_at is not None
 
     restored = owner_client.post(
-        "/mod/restore",
+        "/api/mod/restore",
         json={"target_type": "incident", "target_id": incident["id"]},
     )
     assert restored.status_code == 200
-    assert auth_client.get(f"/incidents/{incident['id']}").status_code == 200
+    assert auth_client.get(f"/api/incidents/{incident['id']}").status_code == 200
     session.expire_all()
     assert session.scalar(select(ContentReport)).status == "dismissed"
 
-    log = owner_client.get("/mod/log").json()
+    log = owner_client.get("/api/mod/log").json()
     assert [row["action"] for row in log] == ["restore", "hide"]
 
 
@@ -199,7 +199,7 @@ def test_hiding_a_reported_entry_alone_gives_422(
 ):
     incident = post_incident(auth_client).json()
     response = owner_client.post(
-        "/mod/hide",
+        "/api/mod/hide",
         json={
             "target_type": "event",
             "target_id": incident["events"][0]["id"],
@@ -214,17 +214,17 @@ def test_a_hidden_entry_leaves_its_incident_open(
 ):
     incident = post_incident(auth_client).json()
     note = auth_client.post(
-        f"/incidents/{incident['id']}/events",
+        f"/api/incidents/{incident['id']}/events",
         json={"type": "note", "note": "a normal note"},
     ).json()
 
     hidden = owner_client.post(
-        "/mod/hide",
+        "/api/mod/hide",
         json={"target_type": "event", "target_id": note["id"], "reason": "abuse"},
     )
     assert hidden.status_code == 200
 
-    detail = auth_client.get(f"/incidents/{incident['id']}").json()
+    detail = auth_client.get(f"/api/incidents/{incident['id']}").json()
     shown = next(event for event in detail["events"] if event["id"] == note["id"])
     assert shown["visibility"] == "hidden"
     assert shown["note"] is None
@@ -236,34 +236,34 @@ def test_ban_ends_sessions_and_login_gives_403(
     monkeypatch.setattr("app.auth.GRIEVANCE_CONTACT", "help@example.com")
 
     banned = owner_client.post(
-        "/mod/users/reporter/ban", json={"reason": "abuse"}
+        "/api/mod/users/reporter/ban", json={"reason": "abuse"}
     )
     assert banned.status_code == 200
-    assert reporter_client.get("/auth/me").status_code == 401
+    assert reporter_client.get("/api/auth/me").status_code == 401
 
     refused = reporter_client.post(
-        "/auth/login", json={"handle": "reporter", "password": "password123"}
+        "/api/auth/login", json={"handle": "reporter", "password": "password123"}
     )
     assert refused.status_code == 403
     assert "help@example.com" in refused.json()["detail"]
 
 
 def test_unban_restores_login(auth_client, reporter_client, owner_client):
-    owner_client.post("/mod/users/reporter/ban", json={"reason": "abuse"})
+    owner_client.post("/api/mod/users/reporter/ban", json={"reason": "abuse"})
     unbanned = owner_client.post(
-        "/mod/users/reporter/unban", json={"reason": "spam"}
+        "/api/mod/users/reporter/unban", json={"reason": "spam"}
     )
     assert unbanned.status_code == 200
 
     login = reporter_client.post(
-        "/auth/login", json={"handle": "reporter", "password": "password123"}
+        "/api/auth/login", json={"handle": "reporter", "password": "password123"}
     )
     assert login.status_code == 200
 
 
 def test_owner_cannot_ban_themselves(owner_client):
     response = owner_client.post(
-        "/mod/users/owner/ban", json={"reason": "abuse"}
+        "/api/mod/users/owner/ban", json={"reason": "abuse"}
     )
     assert response.status_code == 422
 
@@ -277,7 +277,7 @@ def test_every_owner_action_writes_exactly_one_log_row(
 
     actions = [
         (
-            "/mod/hide",
+            "/api/mod/hide",
             {
                 "target_type": "incident",
                 "target_id": incident["id"],
@@ -285,12 +285,12 @@ def test_every_owner_action_writes_exactly_one_log_row(
             },
         ),
         (
-            "/mod/restore",
+            "/api/mod/restore",
             {"target_type": "incident", "target_id": incident["id"]},
         ),
-        (f"/mod/reports/{report['id']}/dismiss", {"note": None}),
-        ("/mod/users/reporter/ban", {"reason": "abuse"}),
-        ("/mod/users/reporter/unban", {"reason": "spam"}),
+        (f"/api/mod/reports/{report['id']}/dismiss", {"note": None}),
+        ("/api/mod/users/reporter/ban", {"reason": "abuse"}),
+        ("/api/mod/users/reporter/unban", {"reason": "spam"}),
     ]
     for path, body in actions:
         before = session.scalar(select(func.count()).select_from(ModerationLog))
